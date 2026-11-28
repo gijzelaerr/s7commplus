@@ -9,8 +9,8 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Any
 
-from .codec import decode_blob_element, encode_object_qualifier, parse_or_raise_for_return_value
-from .protocol import DataType, ElementID, Ids, Opcode
+from .codec import decode_blob_element, decode_header, encode_object_qualifier, parse_or_raise_for_return_value
+from .protocol import DataType, ElementID, Ids, Opcode, ProtocolVersion
 from .vlq import decode_int32_vlq, decode_int64_vlq, decode_uint32_vlq, decode_uint64_vlq, encode_uint32_vlq
 
 _ALARM_SUBSCRIPTION_RELATION_ID = 0x7FFFC001
@@ -524,8 +524,14 @@ def parse_alarm_notification(frame: bytes, language_ids: Sequence[LanguageId | i
 def _parse_alarm_notification(frame: bytes, language_ids: Sequence[LanguageId | int] | None) -> AlarmNotification:
     if len(frame) < 5 or frame[0] != 0x72:
         raise ValueError("Invalid S7CommPlus notification frame")
-    data_length = struct.unpack_from(">H", frame, 2)[0]
-    data = frame[4 : 4 + data_length]
+    version, data_length, consumed = decode_header(frame)
+    data = frame[consumed : consumed + data_length]
+    # A V1 SessionKey session (an S7-1500 or S7-1200 without TLS) sends V3
+    # frames, whose body starts with the HMAC: a length byte and the digest.
+    if version == ProtocolVersion.V3 and data:
+        hash_length = data[0]
+        if hash_length and len(data) > 1 + hash_length:
+            data = data[1 + hash_length :]
     if not data or data[0] != Opcode.NOTIFICATION:
         raise ValueError("Expected S7CommPlus notification opcode")
     offset = 1

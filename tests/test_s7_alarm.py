@@ -291,6 +291,20 @@ def test_parse_alarm_notification() -> None:
     assert notification.alarms[0].texts[1033].alarm_text == "Alert"
 
 
+def test_parse_alarm_notification_in_a_v3_frame() -> None:
+    """A V1 SessionKey session sends V3 frames: the HMAC comes before the notification (CPU 1512SP F-1 PN FW V2.6)."""
+    v2 = _notification_frame()
+    body = v2[4:-4]
+    v3_body = bytes([32]) + bytes(range(32)) + body
+    frame = (
+        struct.pack(">BBH", 0x72, ProtocolVersion.V3, len(v3_body)) + v3_body + struct.pack(">BBH", 0x72, ProtocolVersion.V3, 0)
+    )
+    notification = parse_alarm_notification(frame)
+    assert notification.subscription_id == 0x11223344
+    assert notification.sequence_number == 12
+    assert notification.alarms[0].texts[1033].alarm_text == "Alert"
+
+
 def test_parse_alarm_notification_without_texts() -> None:
     """A subscription without SendTexts (#173) may get alarms with no text attribute."""
     notification = parse_alarm_notification(_notification_frame(with_texts=False))
