@@ -91,7 +91,8 @@ determine it. The following combinations have been reported on real hardware:
      - V2.5
      - V1, legacy SessionKey
      - Validated read-only (browse and symbolic reads on optimized blocks, polled for ten days). The SessionKey
-       renewal is refused and the connection is lost (#184)
+       renewal was refused and the connection lost (#184), before #248 fixed the write IntegrityId it shares
+       with the 1512SP F-1 PN below; renewal on this CPU is untested since
    * - S7-1515-2 PN
      - V2.9
      - V1, legacy SessionKey
@@ -121,11 +122,9 @@ determine it. The following combinations have been reported on real hardware:
    * - S7-1500F CPU 1512SP F-1 PN (6ES7 512-1SK01-0AB0)
      - V2.6.1
      - V1, legacy SessionKey (key family 00)
-     - Validated read-only (sync and async: browse and reads of every elementary type). The session stayed
-       up for 75 minutes without a SessionKey renewal. On this F-CPU and firmware (the 1512SP-1 PN on V2.6
-       above is validated), writes, subscriptions and alarm subscriptions fail: the PLC answers
-       SetMultiVariables and CreateObject with a fatal SystemEvent (SERVICE_REQUEST_PARSING_ERROR) and resets
-       the connection
+     - Validated (sync and async: browse, reads and writes of every elementary type, subscriptions and alarm
+       subscriptions, since #248). SessionKey renewal works: 65 minutes with 34 renewals over a sync session at
+       the default 25-minute interval and an async one at 2 minutes, reads and writes going on throughout
    * - S7-1500 CPU 1511-1 PN (6ES7 511-1AK01-0AB0)
      - V2.9.9
      - TLS
