@@ -386,6 +386,7 @@ class S7CommPlusConnection(SessionCore):
         self._last_response_function: Optional[int] = None
         self.host = host
         self.port = port
+        self._renewal_peer = (host, port)
 
         self._iso_conn = ISOTCPConnection(
             host=host,
@@ -622,10 +623,11 @@ class S7CommPlusConnection(SessionCore):
                 ``use_tls=True``.
             legacy_session_key_refresh_interval: Seconds between legacy
                 SessionKey renewals. Defaults to 25 minutes; pass ``None`` to
-                disable automatic renewal. Only an S7-1200 (key family 01)
-                renews; an S7-1500 or PLCSIM session without TLS refuses the
-                renewal, so none is sent and the PLC ends the session when
-                the key expires (after one hour on a CPU 1517-3).
+                disable automatic renewal. S7-1200 (key family 01) and S7-1500
+                (key family 00) sessions without TLS renew; PLCSIM refuses the
+                renewal, so none is sent and the PLC ends the session when the
+                key expires. An S7-1500 that refuses a renewal is not renewed
+                again in this process.
             request_timeout: Seconds to wait for the reply to each request
                 after step 4 (and for each further part of a multi-part
                 reply), or ``None`` to use ``timeout``. A reply that does not
@@ -966,6 +968,7 @@ class S7CommPlusConnection(SessionCore):
         except Exception as exc:
             failure = S7ConnectionError(f"Legacy SessionKey renewal failed: {exc}")
             logger.error("%s", failure)
+            self._renewal_refused()
             self._session_key_refresh_error = failure
             self._stop_session_key_refresh()
             self._session_ready = False

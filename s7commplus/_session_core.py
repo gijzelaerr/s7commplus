@@ -399,6 +399,13 @@ def _alarm_texts_and_domain_filter(family: Optional[KeyFamily], server_session_v
     return True
 
 
+# (host, port) of the S7-1500 PLCs (key family 00) that refused a SessionKey
+# renewal in this process. A refused renewal ends the session, so later
+# sessions to the same PLC skip it and last until the key expires, as they did
+# before family 00 renewed.
+_REFUSED_RENEWALS: set[tuple[str, int]] = set()
+
+
 class SessionCore:
     """Session state and the request path over it, shared by the sync and async clients.
 
@@ -416,6 +423,7 @@ class SessionCore:
     _activation_key_qualifier: int
     _legacy_s7_1500: Optional[bool]
     _v1_session_key_family: KeyFamily
+    _renewal_peer: tuple[str, int]
     _last_raw_response_payload: Optional[bytes]
     _last_response_function: Optional[int]
     _tls_active: bool
@@ -1374,7 +1382,23 @@ class SessionCore:
                 int(self._v1_session_key_family),
             )
             return None
+        if self._renewal_peer in _REFUSED_RENEWALS:
+            logger.info(
+                "Automatic SessionKey renewal is not sent to %s:%d, which refused one earlier; "
+                "the PLC ends the session when the key expires, so reconnect before then",
+                *self._renewal_peer,
+            )
+            return None
         return interval
+
+    def _renewal_refused(self) -> None:
+        """Remember that this S7-1500 refused a renewal, so its later sessions send none."""
+        if self._v1_session_key_family == KeyFamily.S7_1500:
+            _REFUSED_RENEWALS.add(self._renewal_peer)
+            logger.warning(
+                "%s:%d refused the SessionKey renewal; later sessions to it in this process will not renew",
+                *self._renewal_peer,
+            )
 
     def _renewal_challenge_payload(self) -> bytes:
         """The GetVarSubStreamed that reads a renewal challenge while the old key is active.

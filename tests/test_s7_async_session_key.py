@@ -402,15 +402,39 @@ async def test_async_refresh_failure_is_terminal_and_surfaces_on_next_request() 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("family", [KeyFamily.S7_1500, KeyFamily.PLCSIM])
-async def test_async_family_that_refuses_renewal_does_not_schedule_it(family: KeyFamily) -> None:
+async def test_async_plcsim_does_not_schedule_a_renewal() -> None:
     client = _authenticated_client()
-    client._connection._v1_session_key_family = family
+    client._connection._v1_session_key_family = KeyFamily.PLCSIM
     client._connection._session_key_refresh_interval = 0.01
     client._connection._schedule_session_key_refresh()
-    # An S7-1500 answers the renewal SecurityKey write with a fatal SystemEvent
-    # (#184) and PLCSIM resets the connection.
+    # PLCSIM resets the connection on a renewal.
     assert client._connection._session_key_refresh_task is None
+
+
+@pytest.mark.asyncio
+async def test_async_s7_1500_that_refused_a_renewal_gets_none_on_its_next_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    import s7commplus._session_core as core
+
+    monkeypatch.setattr(core, "_REFUSED_RENEWALS", set())
+    client = _authenticated_client()
+    connection = client._connection
+    connection._v1_session_key_family = KeyFamily.S7_1500
+    connection._renewal_peer = ("plc", 102)
+    connection._session_key_refresh_interval = 0.01
+    connection._renew_session_key_locked = AsyncMock(side_effect=S7ConnectionError("fatal SystemEvent"))  # type: ignore[method-assign]
+    connection._schedule_session_key_refresh()
+    task = connection._session_key_refresh_task
+    assert task is not None
+    await asyncio.wait_for(task, 1)
+    assert not client.connected
+    assert core._REFUSED_RENEWALS == {("plc", 102)}
+
+    again = _authenticated_client()._connection
+    again._v1_session_key_family = KeyFamily.S7_1500
+    again._renewal_peer = ("plc", 102)
+    again._session_key_refresh_interval = 0.01
+    again._schedule_session_key_refresh()
+    assert again._session_key_refresh_task is None
 
 
 # --- Public API parity ---

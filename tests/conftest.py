@@ -218,6 +218,16 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         session.config._real_plc_report.write(Path(report_path), report_metadata(session.config))
 
 
+@pytest.fixture(autouse=True)
+def _forget_refused_renewals() -> Any:
+    """Start every test with no PLC remembered as refusing a SessionKey renewal."""
+    from s7commplus import _session_core
+
+    _session_core._REFUSED_RENEWALS.clear()
+    yield
+    _session_core._REFUSED_RENEWALS.clear()
+
+
 @pytest.fixture(scope="session")
 def plc_ip(request: pytest.FixtureRequest) -> str:
     """Get PLC IP address from command line."""

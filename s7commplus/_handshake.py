@@ -681,14 +681,15 @@ def _build_session_activate_payload(session_id: int, sequence_number: int) -> by
 def _renews_session_key(family: Optional[KeyFamily]) -> bool:
     """Whether a legacy session of this key family renews its SessionKey on a timer.
 
-    Only a CPU 1214C FW V4.2 (key family 01) is known to accept the SecurityKey
-    write to address 1830 on an established session (#169). S7-1500 CPUs (key
-    family 00: 1512C-1 PN FW V2.5, 1517-3 PN/DP FW V2.9 and V3.0) refuse it with
-    a fatal SystemEvent, request parsing error, and the connection is lost; a
-    1517-3 FW V3.0 did so for six request layouts (#184). PLCSIM Advanced FW V2.8 (key family 03) resets
-    the connection, with the SET_VARIABLE layout and with the session-setup
-    SET_MULTI_VARIABLES one (#83). On those two a renewal would end the session
-    it is meant to extend, so none is sent; the CPU ends the session when the
-    key expires, after one hour on the 1517-3.
+    A CPU 1214C FW V4.2 (key family 01) accepts the SecurityKey write to address
+    1830 on an established session (#169). S7-1500 CPUs (key family 00) refused
+    it with a fatal SystemEvent, request parsing error (1512C-1 PN FW V2.5,
+    1517-3 PN/DP FW V2.9 and V3.0, #184), because its write IntegrityId did not
+    follow the session activation's. With that fixed (#248), a CPU 1512SP F-1 PN
+    FW V2.6 accepts the renewal, as it does TIA Portal's every 30 minutes. A
+    family-00 PLC that still refuses one is not renewed again in this process
+    (see ``SessionCore._renewal_refused``). PLCSIM Advanced FW V2.8 (key family
+    03) resets the connection, with the SET_VARIABLE layout and with the
+    session-setup SET_MULTI_VARIABLES one (#83), so it gets no renewal.
     """
-    return family == KeyFamily.S7_1200
+    return family in (KeyFamily.S7_1200, KeyFamily.S7_1500)

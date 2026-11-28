@@ -2003,24 +2003,56 @@ class TestLegacySessionKeyRefresh:
         with pytest.raises(ValueError, match="must be positive"):
             conn.connect(legacy_session_key_refresh_interval=0)
 
-    @pytest.mark.parametrize("family_name", ["S7_1500", "PLCSIM"])
-    def test_family_that_refuses_renewal_does_not_schedule_it(self, family_name: str) -> None:
+    def test_plcsim_does_not_schedule_a_renewal(self) -> None:
         from s7commplus.v1_session_key.keys import KeyFamily
 
         conn = self._authenticated_connection()
-        conn._v1_session_key_family = KeyFamily[family_name]
+        conn._v1_session_key_family = KeyFamily.PLCSIM
         conn._session_key_refresh_interval = 0.01
         conn._schedule_session_key_refresh()
-        # An S7-1500 answers the renewal SecurityKey write with a fatal
-        # SystemEvent (#184) and PLCSIM resets the connection, so the session
-        # must not schedule one.
+        # PLCSIM resets the connection on a renewal, so none is scheduled.
         assert conn._session_key_refresh_timer is None
 
-    def test_only_the_s7_1200_family_renews(self) -> None:
+    def test_the_s7_1200_and_s7_1500_families_renew(self) -> None:
         from s7commplus.connection import _renews_session_key
         from s7commplus.v1_session_key.keys import KeyFamily
 
-        assert {family for family in KeyFamily if _renews_session_key(family)} == {KeyFamily.S7_1200}
+        assert {family for family in KeyFamily if _renews_session_key(family)} == {KeyFamily.S7_1200, KeyFamily.S7_1500}
+
+    def test_an_s7_1500_that_refused_a_renewal_gets_none_on_its_next_session(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import s7commplus._session_core as core
+
+        monkeypatch.setattr(core, "_REFUSED_RENEWALS", set())
+        conn = self._authenticated_connection()  # key family 00
+        conn._iso_conn.disconnect = MagicMock()
+        conn._renew_session_key_locked = MagicMock(side_effect=S7ConnectionError("fatal SystemEvent"))
+        conn._session_key_refresh_callback(conn._session_key_refresh_generation)
+        assert not conn.connected
+        assert core._REFUSED_RENEWALS == {("127.0.0.1", 102)}
+
+        again = self._authenticated_connection()
+        again._session_key_refresh_interval = 0.01
+        again._schedule_session_key_refresh()
+        assert again._session_key_refresh_timer is None
+
+        other = S7CommPlusConnection("127.0.0.2")  # another PLC still renews
+        other._connected, other._session_key = True, b"o" * 24
+        other._session_key_refresh_interval = 3600.0
+        other._schedule_session_key_refresh()
+        assert other._session_key_refresh_timer is not None
+        other._stop_session_key_refresh()
+
+    def test_a_failed_s7_1200_renewal_is_not_remembered(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import s7commplus._session_core as core
+        from s7commplus.v1_session_key.keys import KeyFamily
+
+        monkeypatch.setattr(core, "_REFUSED_RENEWALS", set())
+        conn = self._authenticated_connection()
+        conn._v1_session_key_family = KeyFamily.S7_1200
+        conn._iso_conn.disconnect = MagicMock()
+        conn._renew_session_key_locked = MagicMock(side_effect=S7ConnectionError("timed out"))
+        conn._session_key_refresh_callback(conn._session_key_refresh_generation)
+        assert core._REFUSED_RENEWALS == set()
 
 
 class TestSessionKeyDescriptors:

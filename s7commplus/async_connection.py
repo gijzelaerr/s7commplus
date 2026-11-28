@@ -160,6 +160,7 @@ class S7CommPlusAsyncConnection(SessionCore):
         self._session_key: Optional[bytes] = None
         self._v1_session_key_public_key: bytes = b""
         self._v1_session_key_family = KeyFamily.S7_1500
+        self._renewal_peer: tuple[str, int] = ("", 0)
         self._session_key_fingerprint_override: Optional[str] = None
         self._session_key_refresh_interval: Optional[float] = _DEFAULT_LEGACY_SESSION_KEY_REFRESH_INTERVAL
         self._session_key_refresh_task: Optional[asyncio.Task[None]] = None
@@ -267,6 +268,7 @@ class S7CommPlusAsyncConnection(SessionCore):
         with a password over TLS is left to the client.
         """
         self._host = p["host"]
+        self._renewal_peer = (p["host"], p["port"])
         use_tls = p["use_tls"]
         self._legacy_s7_1500 = p["legacy_s7_1500"]
         self._session_key_refresh_interval = p["legacy_session_key_refresh_interval"]
@@ -587,6 +589,7 @@ class S7CommPlusAsyncConnection(SessionCore):
         except Exception as exc:
             failure = S7ConnectionError(f"Legacy SessionKey renewal failed: {exc}")
             logger.error("%s", failure)
+            self._renewal_refused()
             self._session_key_refresh_error = failure
             self._session_ready = False
             self._session_id = 0
