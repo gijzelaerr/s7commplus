@@ -1779,8 +1779,9 @@ class S7CommPlusClient(_ClientMethods):
         Sends the request of :meth:`request_operating_state`, raises if the PLC
         refuses it, then reads the state back with :meth:`get_cpu_state` until it
         matches. A CPU takes a moment after acknowledging the request, more for
-        RUN, which runs the startup. A PLC that does not report its state
-        (``"UNKNOWN"``) is not waited for.
+        RUN, which runs the startup and may report ``"UNKNOWN"`` meanwhile. A PLC
+        that reports ``"UNKNOWN"`` before the request too does not report its
+        state, and is not waited for.
 
         .. warning::
 
@@ -1805,6 +1806,10 @@ class S7CommPlusClient(_ClientMethods):
         """
         requested, target = _operating_state_target(state)
         _check_timeout("timeout", timeout)
+        # A CPU in startup reports "UNKNOWN" for a moment (a CPU 1512SP F-1 PN FW V3.0
+        # for about a second after RUN), so "UNKNOWN" only ends the wait for a PLC
+        # that did not report its state before the request either.
+        reports_state = timeout is not None and (self.get_cpu_state()) != "UNKNOWN"
         change = self.request_operating_state(requested)
         parse_or_raise_for_return_value(change.response, f"operating-state request {requested.name}")
         if timeout is None:
@@ -1812,7 +1817,7 @@ class S7CommPlusClient(_ClientMethods):
         deadline = time.monotonic() + timeout
         while True:
             reached = self.get_cpu_state()
-            if reached in (target, "UNKNOWN"):
+            if reached == target or (reached == "UNKNOWN" and not reports_state):
                 return
             if time.monotonic() >= deadline:
                 raise S7TimeoutError(f"The CPU reports {reached}, not {target}, {timeout:g} s after the request was accepted")

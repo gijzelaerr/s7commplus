@@ -261,7 +261,19 @@ class TestClientServerIntegration:
                 patch.object(client, "get_cpu_state", return_value="UNKNOWN") as read,
             ):
                 client.set_plc_operating_state(OperatingStateRequest.STOP, timeout=5.0)
-            assert read.call_count == 1
+            assert read.call_count == 2  # before the request and once after
+
+    def test_set_plc_operating_state_waits_through_a_transient_unknown(self, server: S7CommPlusServer) -> None:
+        """A CPU in startup reports UNKNOWN for a moment (CPU 1512SP F-1 PN FW V3.0); keep waiting for RUN."""
+        accepted = OperatingStateChange(state=OperatingStateRequest.RUN, request=b"", response=b"\x00", return_value=0)
+        with S7CommPlusClient() as client:
+            client.connect("127.0.0.1", port=server.port)
+            with (
+                patch.object(client, "request_operating_state", return_value=accepted),
+                patch.object(client, "get_cpu_state", side_effect=["STOP", "UNKNOWN", "UNKNOWN", "RUN"]) as read,
+            ):
+                client.set_plc_operating_state(OperatingStateRequest.RUN, timeout=5.0)
+            assert read.call_count == 4
 
     def test_block_transfer_refuses_without_sending(self, server: S7CommPlusServer) -> None:
         """The guessed block upload and download requests raise and send nothing."""
