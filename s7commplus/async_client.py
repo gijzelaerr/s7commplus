@@ -17,6 +17,7 @@ from .error import (
     S7NotConnectedError,
     S7ProtocolError,
     S7RequestError,
+    S7TimeoutError,
     S7TlsHandshakeError,
 )
 
@@ -25,6 +26,8 @@ from .vlq import decode_uint64_vlq
 from .async_connection import S7CommPlusAsyncConnection
 from .blob_decompressor import find_and_decompress
 from .client import (
+    _OPERATING_STATE_POLL_INTERVAL,
+    _operating_state_target,
     _ClientMethods,
     _AUTO_REFRESH_MIN_INTERVAL,
     _block_signature,
@@ -117,6 +120,9 @@ from .protocol import (
 )
 
 logger = logging.getLogger(__name__)
+
+# The async twin of client._sleep (see there).
+_sleep = asyncio.sleep
 
 _T = TypeVar("_T")
 _P = ParamSpec("_P")
@@ -837,27 +843,50 @@ class S7CommPlusAsyncClient(_ClientMethods):
         raw = await self.explore(explore_id, attributes)
         return find_and_decompress(raw)
 
-    async def set_plc_operating_state(self, state: int) -> None:
-        """Change the PLC operating state (RUN/STOP). Not implemented yet.
+    async def set_plc_operating_state(self, state: int, timeout: Optional[float] = 20.0) -> None:
+        """Change the PLC operating state to STOP or RUN, and wait until the CPU is there.
 
-        Earlier versions sent a guessed INVOKE request, never checked the PLC's
-        answer and numbered the states differently from the PLC's
-        ``OperatingStateREQ`` values (`OperatingStateRequest`), so they could
-        report success when nothing changed. The request that
-        :meth:`request_operating_state` sends has been confirmed on one PLC
-        only (issue #8); until it is validated more widely, this refuses
-        without sending anything.
+        Sends the request of :meth:`request_operating_state`, raises if the PLC
+        refuses it, then reads the state back with :meth:`get_cpu_state` until it
+        matches. A CPU takes a moment after acknowledging the request, more for
+        RUN, which runs the startup. A PLC that does not report its state
+        (``"UNKNOWN"``) is not waited for.
+
+        .. warning::
+
+            This stops or starts the PLC program. Use it only on a controller
+            where that is safe. ``STOP`` and ``RUN`` are confirmed on five CPUs (issue #8): a CPU 1211C FW
+            V4.7, a CPU 1511-1 PN FW V2.9, a CPU 1512C-1 PN FW V2.9, and two CPU 1512SP
+            F-1 PN at FW V2.6 (without TLS) and V4.1. ``RESET_RETENTIVE`` and
+            ``RUN_REDUNDANT`` are untested and refused.
 
         Args:
-            state: Target operating state.
+            state: ``OperatingStateRequest.STOP`` or ``OperatingStateRequest.RUN``.
+            timeout: Seconds to wait for the CPU to report the state, or ``None``
+                not to wait.
 
         Raises:
-            NotImplementedError: Always.
+            ValueError: ``state`` is not an ``OperatingStateRequest`` value.
+            NotImplementedError: ``state`` is ``RESET_RETENTIVE`` or ``RUN_REDUNDANT``;
+                nothing is sent.
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ReturnValueError: If the PLC refuses the request.
+            S7TimeoutError: If the CPU does not report ``state`` within ``timeout``.
         """
-        raise NotImplementedError(
-            "Changing the PLC operating state is not implemented yet: the request has been validated "
-            "on one PLC only (https://github.com/gijzelaerr/s7commplus/issues/8)"
-        )
+        requested, target = _operating_state_target(state)
+        _check_timeout("timeout", timeout)
+        change = await self.request_operating_state(requested)
+        parse_or_raise_for_return_value(change.response, f"operating-state request {requested.name}")
+        if timeout is None:
+            return
+        deadline = time.monotonic() + timeout
+        while True:
+            reached = await self.get_cpu_state()
+            if reached in (target, "UNKNOWN"):
+                return
+            if time.monotonic() >= deadline:
+                raise S7TimeoutError(f"The CPU reports {reached}, not {target}, {timeout:g} s after the request was accepted")
+            await _sleep(_OPERATING_STATE_POLL_INTERVAL)
 
     @_retry_on_dropped_connection
     async def get_cpu_state(self) -> str:
@@ -879,13 +908,13 @@ class S7CommPlusAsyncClient(_ClientMethods):
 
         .. warning::
 
-            **Experimental.** ``STOP`` and ``RUN`` have been confirmed on one
-            PLC only, a CPU 1512C-1 PN with firmware V2.9, over TLS. Other CPUs,
-            firmware versions and the other
+            ``STOP`` and ``RUN`` are confirmed on five CPUs (issue #8): a CPU 1211C FW
+            V4.7, a CPU 1511-1 PN FW V2.9, a CPU 1512C-1 PN FW V2.9, and two CPU 1512SP
+            F-1 PN at FW V2.6 (without TLS) and V4.1. The other
             :class:`~s7commplus.protocol.OperatingStateRequest` values are
-            untested; the validation of this write path is issue
-            `#8 <https://github.com/gijzelaerr/s7commplus/issues/8>`_. Use only
-            against a dedicated, non-production, non-safety-critical controller.
+            untested. Use only against a dedicated, non-production,
+            non-safety-critical controller. :meth:`set_plc_operating_state`
+            sends the same request, checks the answer and waits for the state.
 
         Mirrors :meth:`s7commplus.Client.request_operating_state`: it does **not**
         raise on a non-zero ReturnValue, and makes no claim that the state

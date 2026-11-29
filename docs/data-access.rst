@@ -312,17 +312,28 @@ The clients expose ``get_cpu_state``, which returns ``"RUN"``, ``"STOP"`` or
 nothing. Their requests were guesses that follow no captured exchange and were
 never checked against a PLC.
 
-``set_plc_operating_state`` raises ``NotImplementedError`` and sends nothing.
-The RUN/STOP request has been validated on one PLC only so far; see
-`issue #8 <https://github.com/gijzelaerr/s7commplus/issues/8>`_.
+``set_plc_operating_state`` stops or starts the CPU and waits until it reports
+the new state:
 
-``request_operating_state`` is the experimental, opt-in counterpart that
-*does* send a RUN/STOP request (a SetVariable of ``OperatingStateREQ`` on the
-CPUexecUnit object) and returns an :class:`~s7commplus.OperatingStateChange`
-with the request bytes, response bytes and ReturnValue. STOP and RUN have been
-confirmed on one PLC only, a CPU 1512C-1 PN with firmware V2.9 over TLS (issue
-#8): on other CPUs it may not change the state, and it does not raise on a
-non-zero ReturnValue — read the state back with ``get_cpu_state`` to confirm. A STOP request halts the CPU, so use it only on a
-dedicated, non-production, non-safety-critical controller. See
+.. code-block:: python
+
+    from s7commplus.protocol import OperatingStateRequest
+
+    client.set_plc_operating_state(OperatingStateRequest.STOP)  # waits up to 20 s
+    client.set_plc_operating_state(OperatingStateRequest.RUN, timeout=60)
+
+It raises ``S7ReturnValueError`` when the PLC refuses the request and
+``S7TimeoutError`` when the CPU does not report the state within ``timeout``
+(``None`` does not wait). A PLC that does not report its state (``"UNKNOWN"``)
+is not waited for. STOP and RUN are confirmed on five CPUs: a CPU 1211C FW
+V4.7, a CPU 1511-1 PN FW V2.9, a CPU 1512C-1 PN FW V2.9, and two CPU 1512SP F-1
+PN at FW V2.6 (without TLS) and V4.1 (`issue #8
+<https://github.com/gijzelaerr/s7commplus/issues/8>`_). ``RESET_RETENTIVE`` and
+``RUN_REDUNDANT`` are untested and refused without sending anything. A STOP
+request halts the PLC program, so use it only where that is safe.
+
+``request_operating_state`` sends the same request without checking the answer
+or waiting, and returns an :class:`~s7commplus.OperatingStateChange` with the
+request bytes, response bytes and ReturnValue, for recording the exchange. See
 :doc:`real-plc-testing` for the gated acceptance scenario that drives and
 records it.

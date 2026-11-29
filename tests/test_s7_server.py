@@ -10,9 +10,16 @@ from unittest.mock import call, patch
 
 import pytest
 
-from s7commplus.error import S7ConnectionError, S7IntegrityError, S7ReturnValueError
+from s7commplus.error import (
+    S7ConnectionError,
+    S7IntegrityError,
+    S7NotConnectedError,
+    S7ReturnValueError,
+    S7TimeoutError,
+)
 from s7commplus.async_client import S7CommPlusAsyncClient
 from s7commplus.client import (
+    OperatingStateChange,
     ProgramObject,
     S7CommPlusClient,
     _build_multi_symbolic_read_payload,
@@ -192,20 +199,69 @@ class TestClientServerIntegration:
         client.disconnect()
         assert not client.connected
 
-    def test_set_plc_operating_state_refuses_without_sending(self, server: S7CommPlusServer) -> None:
-        """The unvalidated state change (issue #8) raises and sends nothing."""
+    def test_set_plc_operating_state_stops_and_starts_the_cpu(self, server: S7CommPlusServer) -> None:
+        """STOP and RUN, validated on five CPUs (issue #8), change the state and wait for it."""
+        server.cpu_state = CPUState.RUN
+        with S7CommPlusClient() as client:
+            client.connect("127.0.0.1", port=server.port)
+            client.set_plc_operating_state(OperatingStateRequest.STOP)
+            assert client.get_cpu_state() == "STOP"
+            client.set_plc_operating_state(OperatingStateRequest.RUN, timeout=None)
+            assert client.get_cpu_state() == "RUN"
+
+    @pytest.mark.parametrize("state", [OperatingStateRequest.RESET_RETENTIVE, OperatingStateRequest.RUN_REDUNDANT])
+    def test_set_plc_operating_state_refuses_unvalidated_values_without_sending(
+        self, server: S7CommPlusServer, state: OperatingStateRequest
+    ) -> None:
         with S7CommPlusClient() as client:
             client.connect("127.0.0.1", port=server.port)
             assert client._connection is not None
             sent = client._connection._sequence_number
             with pytest.raises(NotImplementedError, match="issues/8"):
-                client.set_plc_operating_state(1)
+                client.set_plc_operating_state(state)
             assert client._connection._sequence_number == sent
-            assert client.get_cpu_state() in ("RUN", "STOP", "UNKNOWN")
+
+    def test_set_plc_operating_state_rejects_an_unknown_value(self) -> None:
+        with pytest.raises(ValueError):
+            S7CommPlusClient().set_plc_operating_state(7)
 
     def test_set_plc_operating_state_refuses_when_not_connected(self) -> None:
-        with pytest.raises(NotImplementedError):
-            S7CommPlusClient().set_plc_operating_state(3)
+        with pytest.raises(S7NotConnectedError):
+            S7CommPlusClient().set_plc_operating_state(OperatingStateRequest.STOP)
+
+    def test_set_plc_operating_state_raises_when_the_plc_refuses(self, server: S7CommPlusServer) -> None:
+        refused = OperatingStateChange(
+            state=OperatingStateRequest.STOP,
+            request=b"",
+            response=bytes.fromhex("80e0a0808080808080ff7f"),
+            return_value=0,
+        )
+        with S7CommPlusClient() as client:
+            client.connect("127.0.0.1", port=server.port)
+            with patch.object(client, "request_operating_state", return_value=refused), pytest.raises(S7ReturnValueError):
+                client.set_plc_operating_state(OperatingStateRequest.STOP)
+
+    def test_set_plc_operating_state_times_out_when_the_state_does_not_change(self, server: S7CommPlusServer) -> None:
+        accepted = OperatingStateChange(state=OperatingStateRequest.STOP, request=b"", response=b"\x00", return_value=0)
+        server.cpu_state = CPUState.RUN
+        with S7CommPlusClient() as client:
+            client.connect("127.0.0.1", port=server.port)
+            with (
+                patch.object(client, "request_operating_state", return_value=accepted),
+                pytest.raises(S7TimeoutError, match="reports RUN, not STOP"),
+            ):
+                client.set_plc_operating_state(OperatingStateRequest.STOP, timeout=0.3)
+
+    def test_set_plc_operating_state_does_not_wait_for_a_plc_that_does_not_report(self, server: S7CommPlusServer) -> None:
+        accepted = OperatingStateChange(state=OperatingStateRequest.STOP, request=b"", response=b"\x00", return_value=0)
+        with S7CommPlusClient() as client:
+            client.connect("127.0.0.1", port=server.port)
+            with (
+                patch.object(client, "request_operating_state", return_value=accepted),
+                patch.object(client, "get_cpu_state", return_value="UNKNOWN") as read,
+            ):
+                client.set_plc_operating_state(OperatingStateRequest.STOP, timeout=5.0)
+            assert read.call_count == 1
 
     def test_block_transfer_refuses_without_sending(self, server: S7CommPlusServer) -> None:
         """The guessed block upload and download requests raise and send nothing."""
@@ -733,15 +789,23 @@ class TestAsyncClientServerIntegration:
             await client.connect("127.0.0.1", port=server.port)
             assert await client.get_cpu_state() == expected
 
-    async def test_set_plc_operating_state_refuses_without_sending(self, server: S7CommPlusServer) -> None:
-        """The unvalidated state change (issue #8) raises and sends nothing."""
+    async def test_set_plc_operating_state_stops_and_starts_the_cpu(self, server: S7CommPlusServer) -> None:
+        server.cpu_state = CPUState.RUN
+        async with S7CommPlusAsyncClient() as client:
+            await client.connect("127.0.0.1", port=server.port)
+            await client.set_plc_operating_state(OperatingStateRequest.STOP)
+            assert await client.get_cpu_state() == "STOP"
+            await client.set_plc_operating_state(OperatingStateRequest.RUN)
+            assert await client.get_cpu_state() == "RUN"
+
+    async def test_set_plc_operating_state_refuses_unvalidated_values_without_sending(self, server: S7CommPlusServer) -> None:
+        """RESET_RETENTIVE has not been confirmed on a PLC (issue #8): it raises and sends nothing."""
         async with S7CommPlusAsyncClient() as client:
             await client.connect("127.0.0.1", port=server.port)
             sent = client._connection._sequence_number
             with pytest.raises(NotImplementedError, match="issues/8"):
-                await client.set_plc_operating_state(1)
+                await client.set_plc_operating_state(OperatingStateRequest.RESET_RETENTIVE)
             assert client._connection._sequence_number == sent
-            assert await client.get_cpu_state() in ("RUN", "STOP", "UNKNOWN")
 
     async def test_block_transfer_refuses_without_sending(self, server: S7CommPlusServer) -> None:
         """The guessed block upload and download requests raise and send nothing."""
