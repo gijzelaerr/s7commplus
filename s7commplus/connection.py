@@ -602,7 +602,7 @@ class S7CommPlusConnection(SessionCore):
 
         The connection sequence:
         1. COTP connection (same as legacy S7comm)
-        2. InitSSL handshake
+        2. InitSSL handshake (only with use_tls=True)
         3. TLS activation (if use_tls=True, required for V2)
         4. CreateObject to establish S7CommPlus session
         5. Session setup (echo ServerSessionVersion)
@@ -664,11 +664,14 @@ class S7CommPlusConnection(SessionCore):
             # Step 1: COTP connection (same TSAP for all S7CommPlus versions)
             self._iso_conn.connect(timeout)
 
-            # Step 2: InitSSL handshake (required before CreateObject)
-            self._init_ssl()
-
-            # Step 3: TLS activation (between InitSSL and CreateObject)
+            # Steps 2 and 3: InitSSL, then TLS, before CreateObject. InitSSL announces a client that is about to start TLS, so it is sent only
+            # when TLS follows. A CPU 1511-1 PN FW V2.9.9 ends a session that sent InitSSL
+            # without TLS ("System initiated session termination" in its diagnostics
+            # buffer, #34) but serves the same session when InitSSL is left out. WinCC
+            # Advanced Runtime V15.1, which predates TLS, never sends it to a CPU 1511F-1
+            # PN FW V2.9.7 (its capture on #34). A CPU 1211C FW V4.5.2 works either way.
             if use_tls:
+                self._init_ssl()
                 self._activate_tls(tls_cert=tls_cert, tls_key=tls_key, tls_ca=tls_ca)
 
             # Step 4: CreateObject (S7CommPlus session setup)
@@ -1165,11 +1168,10 @@ class S7CommPlusConnection(SessionCore):
     def _init_ssl(self) -> None:
         """Send InitSSL request to prepare the connection.
 
-        This is the first S7CommPlus message sent after COTP connect.
-        The PLC responds with an InitSSL response. For PLCs that support
-        TLS, the caller should then activate TLS before sending CreateObject.
-        For V1 PLCs without TLS, the response may indicate that TLS is
-        not supported, but the connection can continue without it.
+        This is the first S7CommPlus message sent after COTP connect when
+        TLS follows; the caller then activates TLS before sending
+        CreateObject. A session without TLS does not send it: a CPU 1511-1 PN
+        FW V2.9.9 ends a session that sent InitSSL without starting TLS (#34).
 
         Reference: thomas-v2/S7CommPlusDriver InitSslRequest
         """

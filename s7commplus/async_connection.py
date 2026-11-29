@@ -395,11 +395,10 @@ class S7CommPlusAsyncConnection(SessionCore):
         # Step 1: COTP handshake with the TSAP for the selected client role
         await self._cotp_connect(S7COMMPLUS_LOCAL_TSAP, remote_tsap_for_connection_type(p["connection_type"]))
 
-        # Step 2: InitSSL handshake
-        await self._init_ssl()
-
-        # Step 3: TLS activation (between InitSSL and CreateObject)
+        # Steps 2 and 3: InitSSL, then TLS, before CreateObject. InitSSL is sent only when
+        # TLS follows, as in the sync client (S7CommPlusConnection.connect, #34).
         if p["use_tls"]:
+            await self._init_ssl()
             await self._activate_tls(tls_cert=p["tls_cert"], tls_key=p["tls_key"], tls_ca=p["tls_ca"])
 
         # Step 4: S7CommPlus session setup (CreateObject)
@@ -839,7 +838,7 @@ class S7CommPlusAsyncConnection(SessionCore):
             raise S7ConnectionError(f"Expected COTP CC, got {payload[1]:#04x}")
 
     async def _init_ssl(self) -> None:
-        """Send InitSSL request (required before CreateObject)."""
+        """Send InitSSL request, before TLS and CreateObject; only when TLS follows."""
         pending = self._encode_init_ssl()
         await self._send_cotp_dt(pending.frame)
         self._check_init_ssl_reply(await self._recv_cotp_dt())
