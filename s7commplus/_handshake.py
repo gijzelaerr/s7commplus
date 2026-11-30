@@ -66,6 +66,15 @@ def _log_create_object_return_value(return_value: int, tls_active: bool) -> None
             return_value,
         )
         return
+    if not ReturnValue.from_int(return_value).failed:
+        # A status, not an error: an S7-1500 on FW V1.8.4 answers every session with
+        # 0x...0011 (SESSION_PRE_LEGITIMIZED), the key probe once per candidate.
+        logger.info(
+            "CreateObject returned status 0x%X (%s); continuing to parse the returned session data",
+            return_value,
+            ReturnValue.from_int(return_value),
+        )
+        return
     logger.warning(
         "CreateObject returned non-zero 0x%X; continuing to parse the returned session data",
         return_value,

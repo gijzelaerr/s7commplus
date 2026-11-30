@@ -2397,10 +2397,18 @@ class TestCreateObjectStatusLogging:
 
     def test_plain_connection_does_not_recommend_tls(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.WARNING, logger="s7commplus.connection"):
-            _log_create_object_return_value(0x4000800000000011, tls_active=False)
+            _log_create_object_return_value(0xA201BB002C3FFF88, tls_active=False)
 
         assert "continuing to parse the returned session data" in caplog.text
         assert "TLS" not in caplog.text
+
+    def test_a_status_is_not_a_warning(self, caplog: pytest.LogCaptureFixture) -> None:
+        # SESSION_PRE_LEGITIMIZED (17), sent by a CPU 1512SP F-1 PN FW V1.8.4 and V2.6
+        with caplog.at_level(logging.INFO, logger="s7commplus.connection"):
+            _log_create_object_return_value(0x4000800000000011, tls_active=False)
+
+        assert [record.levelno for record in caplog.records] == [logging.INFO]
+        assert "SESSION_PRE_LEGITIMIZED" in caplog.text
 
     def test_success_is_silent(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.DEBUG, logger="s7commplus.connection"):
