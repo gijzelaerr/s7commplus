@@ -1,6 +1,98 @@
 CHANGES
 =======
 
+0.8.0 (2026-11-30)
+------------------
+
+The first release tested on a lab of real PLCs: an S7-1200 and three S7-1500s,
+with and without TLS, one with UMAC users. S7-1500s on a V1 SessionKey session
+without TLS now connect on firmware V2.9 and later, and write, subscribe and
+renew their key. `set_plc_operating_state()` stops and starts the CPU. Alarm
+notifications work without TLS, and a wrong password raises
+`S7AuthenticationError` on every PLC tested.
+
+### Upgrading from 0.7.0
+
+Most applications need no changes. Check the following if you use them:
+
+* `delete_subscription()` and `delete_alarm_subscription()` delete only the
+  subscription named. Code that relied on one delete removing all of the
+  session's subscriptions must now delete each one it created. Both raise
+  `KeyError` for an ID that isn't a live subscription of the session (#239).
+* A wrong password raises `S7AuthenticationError` on a TLS session (S7-1500,
+  #223) and on an S7-1200 over TLS (#242), as it already did without TLS.
+  `S7AuthenticationError` isn't an `S7ConnectionError`, so code that catches
+  only `S7ConnectionError` around `connect(password=...)` or `authenticate()`
+  must catch it too.
+* `BlockInterface.source` now also names the UDT of a DB declared of a UDT, which
+  is no longer in `references`. To detect an instance DB, check
+  `interface.kind == "BlockSource"` instead of `interface.source is not None`
+  (#219).
+* On an S7-1200 over TLS, passing `language_ids` or `domains` to
+  `create_alarm_subscription()` raises `ValueError`, as it already did without
+  TLS. The PLC refused such requests before (#240).
+* Alarm associated values with BLOB root id 1 raise `ValueError` instead of
+  being read as plain BLOBs (#227).
+
+### New features
+
+* `set_plc_operating_state()` stops and starts the CPU
+  (`OperatingStateRequest.STOP` and `RUN`) and waits until it reports the new
+  state. STOP and RUN are validated on five S7-1200/1500 CPUs, with and without
+  TLS. `RESET_RETENTIVE` and `RUN_REDUNDANT` still raise
+  `NotImplementedError` (#8, #222, #252, #253).
+* `BlockInterface.kind` says what `source` is: `"BlockSource"` for the FB of an
+  instance DB, `"DataTypeSource"` for the UDT of a DB declared of a UDT (#219).
+* Sparse, dynamic and type-safe BLOB arrays are decoded
+  (`s7commplus.codec.decode_pvalue_sparse_array`) (#227).
+* `device_name()` and `device_family()` know the CPU 1512SP F-1 PN
+  6ES7 512-1SM03-0AB0 (#243).
+* The real-PLC acceptance suite can log in with a UMAC user
+  (`S7COMMPLUS_TEST_USERNAME` next to `S7COMMPLUS_TEST_PASSWORD`) (#247).
+
+### Bug fixes and hardening
+
+* Without TLS, the client no longer sends InitSSL. A CPU 1511-1 PN FW V2.9.9
+  ended every session that sent InitSSL and then didn't start TLS, which showed
+  as a connection reset after SetupSession or the first request. Without
+  InitSSL it serves the session in the clear, as for WinCC Advanced Runtime
+  V15.1. `use_tls="auto"` retries without InitSSL after a failed TLS handshake
+  (#34, #254).
+* Writes, subscriptions, subscription deletes and alarm subscriptions work on
+  S7-1500 CPUs on a V1 SessionKey session without TLS (key family 00). The PLC
+  refused them with a fatal `SERVICE_REQUEST_PARSING_ERROR` and reset the
+  connection (#184, #248).
+* Those S7-1500 sessions renew their SessionKey on the
+  `legacy_session_key_refresh_interval` timer again. An S7-1500 that refuses a
+  renewal is not renewed again in that process (#184, #250).
+* `receive_alarm_notification()` works on V1 SessionKey sessions; it raised
+  `ValueError` for every alarm (#251).
+* A non-fatal SystemEvent received while waiting for a notification no longer
+  fails the session (#248).
+* Alarm subscriptions work on an S7-1200 over TLS (#240).
+* Deleting one subscription no longer breaks the session's others, and an ID
+  the PLC reuses for a new data subscription is no longer skipped as a late
+  alarm frame (#239).
+* Writing a STRING or WSTRING member of a struct or UDT works; its declared
+  length was two too large, so the PLC refused every write (#238).
+* `connect()` fails when the PLC drops the connection on its first request after
+  SessionSetup, instead of returning a dead session (#220).
+* A refused session names the PLC's reason, for example
+  `SERVICE_TLS_ONLY` with a hint to use TLS (#221), or
+  `SERVICE_TOO_MANY_SESSIONS` (#244). `SERVICE_ACCESS_DENIED` errors suggest
+  logging in (#245).
+* `set_plc_operating_state()` waits through a transient `UNKNOWN` state while
+  the CPU starts up (#253).
+
+### Documentation and tests
+
+* TIA's external-access flags don't restrict S7CommPlus clients; the docs say so
+  and list the value ranges checked on hardware (#249).
+* Four lab PLCs in the hardware reports table (#241).
+* The research code and the retired HarpoS7 code moved to a separate repository
+  (#218).
+* Test fixes: #224, #226, #246. Dependency bumps: #225.
+
 0.7.0 (2026-11-19)
 ------------------
 
