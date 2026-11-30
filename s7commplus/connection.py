@@ -739,7 +739,7 @@ class S7CommPlusConnection(SessionCore):
                     self._post_auth_legitimation(password=self._connect_password)
                 else:
                     logger.info("No PLC password supplied; skipping post-auth legitimation")
-                self._skip_integrity_ids_after_legitimation()
+                self._skip_integrity_ids_after_legitimation(legitimated=bool(self._connect_password))
 
             # Only a session that completed setup answers attribute reads; the
             # V1-initial band falls back to legacy PUT/GET and never gets here.

@@ -559,47 +559,39 @@ def _build_v1_get_var_substreamed_payload(
 def _v1_legitimation_integrity_tail(family: KeyFamily) -> int:
     """Trailing fill bytes of the legitimation ``SET_VAR_SUBSTREAMED`` request.
 
-    PLCSIM's layout leaves four bytes for the IntegrityId; the real-PLC layouts
-    are unchanged from before (three), matching master.
+    Every key family takes the IntegrityId before a four-byte fill; see
+    :func:`_build_v1_legitimation_payload`. ``family`` is kept so callers need
+    not change.
     """
-    return 4 if family == KeyFamily.PLCSIM else 3
+    return 4
 
 
 def _build_v1_legitimation_payload(session_id: int, sequence_number: int, legitimation_blob: bytes, family: KeyFamily) -> bytes:
     """SET_VAR_SUBSTREAMED writing the solved legitimation blob to address 1846.
 
-    Two layouts, chosen by key family. PLCSIM (family 03) needs the item intro
-    without an item-number byte, an object qualifier with key qualifier 1, and a
-    four-byte trailing fill (captured from HarpoS7). The real-PLC families keep
-    the pre-existing layout byte-for-byte: an item-number byte after the
-    qualifier, the sequence number as the key qualifier, and a ``VLQ(seq)`` plus
-    three-byte fill — none of them has been seen with the PLCSIM layout, and the
-    change must not silently alter their requests.
-    """
-    if family == KeyFamily.PLCSIM:
-        oq = encode_object_qualifier(key_qualifier=1, protocol_version=ProtocolVersion.V1)
-        payload = struct.pack(">I", session_id)
-        payload += bytes([0x20, 0x04, 0x01])
-        payload += encode_uint32_vlq(LegitimationId.LEGITIMATE)  # 1846
-        payload += oq
-        payload += bytes([0x00, DataType.BLOB, 0x00])
-        payload += encode_uint32_vlq(len(legitimation_blob))
-        payload += legitimation_blob
-        payload += struct.pack(">I", 0)  # trailing fill (the IntegrityId is spliced before it)
-        return payload
+    One layout for every key family: the item intro without an item-number
+    byte, an object qualifier with key qualifier 1, the BLOB, and a four-byte
+    trailing fill that the IntegrityId is spliced before. PLCSIM's (family 03,
+    captured from HarpoS7) was the first seen. A client that legitimates without
+    TLS on a CPU 1512C-1 PN FW V2.9 (key family 00) sends the same layout, and
+    the CPU accepts the password with it (#34). So do a CPU 1211C FW V4.5.2
+    configured as V4.2 (key family 01) and a CPU 1511-1 PN FW V2.9.9 (key family
+    00, no password set). All three refused the layout sent before, which had an
+    item-number byte, the sequence number as the key qualifier and a three-byte
+    fill, with ReturnValue ``0x8318890001E1FFFE`` (low 16 bits -2).
 
-    oq = encode_object_qualifier(key_qualifier=sequence_number, protocol_version=ProtocolVersion.V1)
+    ``sequence_number`` and ``family`` no longer change the payload; they are
+    kept so callers need not change.
+    """
+    oq = encode_object_qualifier(key_qualifier=1, protocol_version=ProtocolVersion.V1)
     payload = struct.pack(">I", session_id)
-    payload += bytes([0x20, 0x04])
-    payload += encode_uint32_vlq(1)  # ItemNumber
+    payload += bytes([0x20, 0x04, 0x01])
     payload += encode_uint32_vlq(LegitimationId.LEGITIMATE)  # 1846
     payload += oq
-    payload += encode_uint32_vlq(1)  # ItemNumber for the value
     payload += bytes([0x00, DataType.BLOB, 0x00])
     payload += encode_uint32_vlq(len(legitimation_blob))
     payload += legitimation_blob
-    payload += encode_uint32_vlq(sequence_number)
-    payload += bytes(3)  # trailing fill (the IntegrityId is spliced before it)
+    payload += struct.pack(">I", 0)  # trailing fill (the IntegrityId is spliced before it)
     return payload
 
 

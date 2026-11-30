@@ -361,7 +361,7 @@ class S7CommPlusAsyncConnection(SessionCore):
                     await self._post_auth_legitimation(p["password"])
                 else:
                     logger.info("No PLC password supplied; skipping post-auth legitimation")
-                self._skip_integrity_ids_after_legitimation()
+                self._skip_integrity_ids_after_legitimation(legitimated=bool(p["password"]))
 
             self._protection_level = await self._get_effective_protection_level()
             if self._protection_level is not None:

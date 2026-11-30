@@ -1116,18 +1116,23 @@ class SessionCore:
         payload = _build_v1_legitimation_payload(self._session_id, self._sequence_number, blob, self._v1_session_key_family)
         return payload, _v1_legitimation_integrity_tail(self._v1_session_key_family)
 
-    def _skip_integrity_ids_after_legitimation(self) -> None:
-        """Skip one IntegrityId on both counters after the S7-1200 legitimation.
+    def _skip_integrity_ids_after_legitimation(self, legitimated: bool = False) -> None:
+        """Skip IntegrityIds after the session setup of an S7-1200 (key family 01).
 
-        An S7-1215C on FW V4.2 resets the connection when the first data
-        request after legitimation carries the next id of either counter, and
-        accepts it one id later. The handshake itself must start at id 0: the
-        same PLC rejects a session activation sent with id 1. S7-1500 FW 2.6
-        does not need the skip.
+        Without a password, both counters skip one id: an S7-1215C on FW V4.2
+        resets the connection when the first data request carries the next id
+        of either counter, and accepts it one id later. After a password
+        legitimation (``legitimated``) only the read counter skips one: a CPU
+        1211C FW V4.5.2 configured as V4.2 then accepts reads and writes, and
+        refuses the first write with a fatal SystemEvent when the write counter
+        skips too. The handshake itself must start at id 0: the S7-1215C rejects
+        a session activation sent with id 1. S7-1500s (key family 00) need no
+        skip.
         """
         if self.legacy_s7_1500 and self._v1_session_key_family == KeyFamily.S7_1200:
             self._integrity_id_read = (self._integrity_id_read + 1) & 0xFFFFFFFF
-            self._integrity_id_write = (self._integrity_id_write + 1) & 0xFFFFFFFF
+            if not legitimated:
+                self._integrity_id_write = (self._integrity_id_write + 1) & 0xFFFFFFFF
 
     # --- Reassembling a reply split over several PDUs ---
 
