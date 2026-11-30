@@ -175,7 +175,9 @@ def _program_reply(objects: list[ProgramObject], payloads: dict[int, bytes]) -> 
 
 
 def _collect(objects: list[ProgramObject], payloads: dict[int, bytes]) -> CommentCollector:
-    return CommentCollector(_program_reply(objects, payloads))
+    collector = CommentCollector()
+    collector.add(_program_reply(objects, payloads))
+    return collector
 
 
 def test_block_comments_keep_every_language_and_merge_a_repeated_document(payloads: dict[int, bytes]):
@@ -292,7 +294,7 @@ def test_collector_resolves_a_db_named_like_a_process_area_and_the_area(objects:
 def test_collector_rejects_a_program_payload_cut_inside_an_object():
     # ReturnValue 0, then a StartOfObject whose RelationId is cut short
     with pytest.raises(ValueError, match="truncated or malformed"):
-        CommentCollector(bytes([0x00, 0xA1, 0x8A, 0x0E]))
+        CommentCollector().add(bytes([0x00, 0xA1, 0x8A, 0x0E]))
 
 
 def test_collector_resolves_a_db_declared_of_a_udt_and_keeps_the_languages_it_does_not_override(

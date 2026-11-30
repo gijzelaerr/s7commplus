@@ -1944,8 +1944,9 @@ class S7CommPlusClient(_ClientMethods):
         if connection._session_key is not None:
             raise NotImplementedError("get_comments() is not supported on V1 SessionKey sessions")
         # names and documents from one snapshot of the program
-        payload = self.explore(Ids.NATIVE_THE_PLC_PROGRAM_RID, CommentCollector.ATTRIBUTES)
-        return CommentCollector(payload).resolve(max_comments, max_depth)
+        collector = CommentCollector()
+        collector.add(self.explore(Ids.NATIVE_THE_PLC_PROGRAM_RID, CommentCollector.ATTRIBUTES))
+        return collector.resolve(max_comments, max_depth)
 
     @_retry_on_dropped_connection
     def browse(self) -> list[dict[str, Any]]:

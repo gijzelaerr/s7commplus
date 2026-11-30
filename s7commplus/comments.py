@@ -223,41 +223,54 @@ def _split_indexes(name: str) -> tuple[str, list[tuple[int, str]]]:
 
 
 class CommentCollector:
-    """Collect the names, interfaces and comments of the program, and resolve the comments onto variable names.
+    """Collect the names, interfaces and comments of blocks and process areas, and resolve the comments onto variable names.
 
-    Sans-IO: the caller explores the program with `ATTRIBUTES` and hands the payload over::
+    Sans-IO: the caller explores with `ATTRIBUTES`, hands each payload to `add`, and resolves
+    once everything is added::
 
-        payload = client.explore(Ids.NATIVE_THE_PLC_PROGRAM_RID, CommentCollector.ATTRIBUTES)
-        comments = CommentCollector(payload).resolve()
+        collector = CommentCollector()
+        collector.add(client.explore(Ids.NATIVE_THE_PLC_PROGRAM_RID, CommentCollector.ATTRIBUTES))
+        comments = collector.resolve()
 
-    That one payload holds the name and documents of every block and process area, each as
-    attributes of its object. An object whose interface or comment document is corrupt is
-    skipped and logged.
-
-    Args:
-        explore_payload: The EXPLORE reply of the program.
-
-    Raises:
-        ValueError: If the payload is truncated or its object tree is malformed.
+    One EXPLORE of the program holds every block and process area. Single blocks can be
+    explored and added instead, but a DB then needs the UDTs and FBs its comments come from
+    added too (`Member.typed_block` names them), or their comments are missing.
     """
 
-    # The attributes the program is explored with: each object's name, interface and comments.
+    # The attributes to explore with: each object's name, interface and comments.
     ATTRIBUTES: ClassVar[tuple[int, ...]] = (
         Ids.OBJECT_VARIABLE_TYPE_NAME,
         Ids.DATA_INTERFACE_INTERFACE_DESCRIPTION,
         Ids.DATA_INTERFACE_LINE_COMMENTS,
     )
 
-    def __init__(self, explore_payload: bytes) -> None:
+    def __init__(self) -> None:
+        # The data blocks added so far, in the order they arrived; a dict keeps a block added twice once
+        self._roots: dict[str, None] = {}
+        self._blocks: dict[str, _BlockComments] = {}
+        self._areas: dict[int, _BlockComments] = {}
+
+    def add(self, explore_payload: bytes) -> None:
+        """Add the blocks and process areas of an EXPLORE reply.
+
+        Every object in the reply that carries a name and a document is taken, at any
+        depth, so the reply can be that of the program or of a single block. An object
+        without `Ids.OBJECT_VARIABLE_TYPE_NAME` is skipped, so explore with `ATTRIBUTES`.
+        A block or process area added again replaces the one added before. An object whose
+        interface or comment document is corrupt is skipped and logged.
+
+        Args:
+            explore_payload: An EXPLORE reply, as `Client.explore` returns it.
+
+        Raises:
+            ValueError: If the payload is truncated or its object tree is malformed. Nothing is added then.
+        """
         try:
             _return_value, offset = decode_uint64_vlq(explore_payload, 0)
             offset = explore_payload.find(START_OF_OBJECT, offset)
             pending = parse_object_list(explore_payload, offset)[0] if offset >= 0 else []
         except (struct.error, IndexError, RecursionError) as exc:
-            raise ValueError(f"Program EXPLORE payload is truncated or malformed: {exc}") from exc
-        self._roots: list[str] = []
-        self._blocks: dict[str, _BlockComments] = {}
-        self._areas: dict[int, _BlockComments] = {}
+            raise ValueError(f"EXPLORE payload is truncated or malformed: {exc}") from exc
         while pending:
             obj = pending.pop()
             pending.extend(obj.objects)
@@ -269,7 +282,7 @@ class CommentCollector:
                 continue
             # a data block, as ProgramObject.is_datablock tells it
             if obj.class_id == Ids.DB_CLASS_RID and rid >> 16 == 0x8A0E:
-                self._roots.append(name)
+                self._roots[name] = None
             # an S7-1500 puts a version before each stream and its checksum after it, so the streams are searched for
             streams = [
                 stream for attribute in self.ATTRIBUTES for stream in iter_preset_streams(obj.attributes.get(attribute, b""))
@@ -286,6 +299,8 @@ class CommentCollector:
 
     def resolve(self, max_comments: int = 1_000_000, max_depth: int = 64) -> Comments:
         """Resolve the comments of the data blocks and process areas added so far onto variable names.
+
+        It can be called again after more payloads are added.
 
         A member typed with a UDT or an FB takes that block's comments, and a DB
         those of the FB or UDT it is declared with, which resolve against the DB's own

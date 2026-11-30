@@ -1672,7 +1672,10 @@ class S7CommPlusAsyncClient(_ClientMethods):
             raise NotImplementedError("get_comments() is not supported on V1 SessionKey sessions")
         # names and documents from one snapshot of the program
         payload = await self.explore(Ids.NATIVE_THE_PLC_PROGRAM_RID, CommentCollector.ATTRIBUTES)
-        return CommentCollector(payload).resolve(max_comments, max_depth)
+        # parsing a large program takes over 100 ms, so it runs off the event loop
+        collector = CommentCollector()
+        await asyncio.to_thread(collector.add, payload)
+        return await asyncio.to_thread(collector.resolve, max_comments, max_depth)
 
     @_retry_on_dropped_connection
     async def browse(self) -> list[dict[str, Any]]:
