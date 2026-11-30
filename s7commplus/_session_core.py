@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
+import re
 import ssl
 import struct
 from collections import deque
@@ -40,11 +41,13 @@ from ._handshake import (
     _encode_security_key_struct,
     _generate_session_key_blob,
     _create_object_without_session_message,
+    _refused_session_message,
     _log_create_object_return_value,
     _patch_plcsim_server_session_version,
     _session_setup_accepted,
 )
 from .codec import SERVER_SESSION_ROLE_SECURED_BIT, decode_header, encode_header, parse_create_object_attributes
+from .devices import DeviceInfo, parse_device_string
 from .error import S7AuthenticationError, S7ConnectionError, S7IntegrityError, S7ProtocolError
 from .legitimation import (
     build_legacy_response,
@@ -66,6 +69,7 @@ from .protocol import (
     ObjectId,
     Opcode,
     ProtocolVersion,
+    ReturnValue,
 )
 from .v1_session_key.keys import KeyFamily
 from .vlq import decode_uint32_vlq, decode_uint64_vlq, encode_uint32_vlq
@@ -176,6 +180,13 @@ def _v1_session_key_profile(override: Optional[bool], session_key: Optional[byte
     return override is not False
 
 
+# Requests whose IntegrityId comes from the write counter and whose replies,
+# on a V1 S7-1500, carry the IntegrityId after the body.
+_WRITE_CLASS_FUNCTIONS = frozenset(
+    {FunctionCode.SET_MULTI_VARIABLES, FunctionCode.SET_VARIABLE, FunctionCode.CREATE_OBJECT, FunctionCode.DELETE_OBJECT}
+)
+
+
 def _integrity_id_follows_body(family: Optional[KeyFamily], function_code: int) -> bool:
     """Whether a V1 SessionKey response carries its IntegrityId after the body, not before it.
 
@@ -183,10 +194,15 @@ def _integrity_id_follows_body(family: Optional[KeyFamily], function_code: int) 
     A CPU 1215C FW V4.2 starts its CreateObject response with the return value
     as well, and a CPU 1214C FW V4.2 its SetMultiVariables response (#136); other
     responses keep the existing handling, which is all that has been exercised
-    on these CPUs.
+    on these CPUs. An S7-1500 (key family 00) does it for every write-class
+    reply: a CPU 1512SP F-1 PN FW V2.6 answers a write with ``00 14 00000000``,
+    ReturnValue 0 before the IntegrityId, and its CreateObject, DeleteObject
+    and SetVariable replies the same way.
     """
     if family == KeyFamily.PLCSIM:
         return True
+    if family == KeyFamily.S7_1500:
+        return function_code in _WRITE_CLASS_FUNCTIONS
     return family == KeyFamily.S7_1200 and function_code in (FunctionCode.CREATE_OBJECT, FunctionCode.SET_MULTI_VARIABLES)
 
 
@@ -358,6 +374,41 @@ class _ReplyWait:
         self.stale_responses = 0
 
 
+# An S7-1200 order number: 6ES7 21x-... or the SIPLUS 6AG1 21x-...
+_S7_1200_ORDER_NUMBER = re.compile(r"(?:^|;)\s*(?:6ES7|6AG1) 21\d-")
+# An S7-1500 CPU order number, the SP and F variants included: 6ES7 51x-... or SIPLUS 6AG1 51x-...
+_S7_1500_ORDER_NUMBER = re.compile(r"(?:^|;)\s*(?:6ES7|6AG1) 51\d-")
+
+
+def _alarm_texts_and_domain_filter(family: Optional[KeyFamily], server_session_version: Optional[bytes] = None) -> bool:
+    """Whether an alarm subscription may send the domain filter and the text attributes.
+
+    An S7-1200 refuses an alarm subscription carrying ``AlarmDomainFilter``
+    (7731) and ``SendTexts``/``TextLanguages`` (8173/8181) with ``INVALID_AID``,
+    and accepts it without them: a CPU 1214C FW V4.2 without TLS (key family 01,
+    #173) and a CPU 1211C FW V4.7 over TLS, whose session keeps the default key
+    family. So the S7-1200 is also recognised by the order-number prefix in the
+    device string of its ServerSessionVersion, whether or not the device table
+    lists it. The PLCSIM S7-1200 (``6ES7 SIM-01200-VPLC``) does not match and
+    keeps the reference layout, which is not verified. Every other PLC keeps the
+    S7-1500 reference layout.
+    """
+    if family == KeyFamily.S7_1200:
+        return False
+    if server_session_version is not None:
+        device = extract_session_version_string(server_session_version)
+        if device is not None and _S7_1200_ORDER_NUMBER.search(device):
+            return False
+    return True
+
+
+# (host, port) of the S7-1500 PLCs (key family 00) that refused a SessionKey
+# renewal in this process. A refused renewal ends the session, so later
+# sessions to the same PLC skip it and last until the key expires, as they did
+# before family 00 renewed.
+_REFUSED_RENEWALS: set[tuple[str, int]] = set()
+
+
 class SessionCore:
     """Session state and the request path over it, shared by the sync and async clients.
 
@@ -372,8 +423,10 @@ class SessionCore:
     _with_integrity_id: bool
     _integrity_id_read: int
     _integrity_id_write: int
+    _activation_key_qualifier: int
     _legacy_s7_1500: Optional[bool]
     _v1_session_key_family: KeyFamily
+    _renewal_peer: tuple[str, int]
     _last_raw_response_payload: Optional[bytes]
     _last_response_function: Optional[int]
     _tls_active: bool
@@ -707,6 +760,10 @@ class SessionCore:
             logger.info(f"ServerSessionVersion captured ({len(self._server_session_version)} bytes)")
         else:
             logger.debug("ServerSessionVersion not found in CreateObject response")
+            if ReturnValue.from_int(return_value).failed:
+                # The PLC answered with object ids but refused the session, e.g. with
+                # SERVICE_TOO_MANY_SESSIONS when its connection resources are used up.
+                raise S7ConnectionError(_refused_session_message(return_value))
         if attrs.public_key_fingerprint is not None:
             self._public_key_fingerprint = attrs.public_key_fingerprint
             self._public_key_checksum = bytes.fromhex(attrs.public_key_fingerprint[3:])
@@ -738,16 +795,63 @@ class SessionCore:
             logger.debug("SessionKey auth: no challenge captured from CreateObject")
             return None
 
-        if self._public_key_fingerprint is None:
+        # A candidate key is used whether or not the PLC advertised one: an S7-1500
+        # on FW V1.8 advertises none (see `_unadvertised_key_family`).
+        fingerprint = self._session_key_fingerprint_override or self._public_key_fingerprint
+        if fingerprint is None:
             logger.debug("SessionKey auth: no public key fingerprint captured")
             return None
-
-        fingerprint = self._session_key_fingerprint_override or self._public_key_fingerprint
         result = _generate_session_key_blob(self._session_challenge, fingerprint)
         if result is None:
             return None
         blob, session_key, self._v1_session_key_public_key, self._v1_session_key_family = result
         return blob, session_key
+
+    @property
+    def device_info(self) -> Optional[DeviceInfo]:
+        """Order number, firmware and module name from the ServerSessionVersion, or ``None``."""
+        if self._server_session_version is None:
+            return None
+        device = extract_session_version_string(self._server_session_version)
+        return None if device is None else parse_device_string(device)
+
+    @property
+    def session_key_fingerprint(self) -> Optional[str]:
+        """The public key of the V1 SessionKey in use (``family:key id``), or ``None`` without one.
+
+        A PLC that advertises no key, such as an S7-1500 on FW V1.8, still reports the
+        bundled key the client found it accepts.
+        """
+        if self._session_key is None or self._tls_active:
+            return None
+        return self._session_key_fingerprint_override or self._public_key_fingerprint
+
+    def _unadvertised_key_family(self) -> Optional[int]:
+        """The key family to probe when the PLC sends a session challenge but no key id.
+
+        A CPU 1512SP F-1 PN on FW V1.8.4 answers CreateObject with a 20-byte
+        challenge, ReturnValue 17 and no public-key fingerprint. TIA Portal V21
+        then sends a SessionKey for the S7-1500 key ``00:181B7B0847D11694``,
+        which the PLC accepts (MMTEC lab capture of 2026-11-30), and so does
+        this client. The family comes from the order number in the
+        ServerSessionVersion. Only the S7-1500 is covered, since only that has
+        been seen; an S7-1200 without a key id keeps failing as before.
+
+        Returns:
+            0x00 for an S7-1500 on a V1 session without TLS that advertised no
+            key, otherwise None.
+        """
+        if (
+            self._tls_active
+            or self._public_key_fingerprint is not None
+            or self._session_challenge is None
+            or self._server_session_version is None
+        ):
+            return None
+        device = extract_session_version_string(self._server_session_version)
+        if device is not None and _S7_1500_ORDER_NUMBER.search(device):
+            return 0x00
+        return None
 
     def _encode_security_key_struct(self, blob: bytes, session_key: bytes) -> bytes:
         """Encode the SecurityKey struct for this connection's public key and family."""
@@ -817,6 +921,18 @@ class SessionCore:
         return True
 
     # --- Sorting the frames that arrive while a reply is awaited ---
+
+    def _skippable_system_event(self, frame: bytes) -> bool:
+        """Whether ``frame`` is a non-fatal SystemEvent, which a notification wait skips.
+
+        A V1 S7-1500 sends these unasked, for example ``LOGOUT`` when another
+        session ends. A fatal one raises, as it does while waiting for a reply.
+        """
+        version, data_length, consumed = decode_header(frame)
+        if version != ProtocolVersion.SYSTEM_EVENT:
+            return False
+        _check_system_event(bytes(frame[consumed : consumed + data_length]))
+        return True
 
     def _authenticated_data(self, frame: bytes) -> bytes:
         """Return a frame's application data, authenticated when a SessionKey is set.
@@ -1050,18 +1166,23 @@ class SessionCore:
         payload = _build_v1_legitimation_payload(self._session_id, self._sequence_number, blob, self._v1_session_key_family)
         return payload, _v1_legitimation_integrity_tail(self._v1_session_key_family)
 
-    def _skip_integrity_ids_after_legitimation(self) -> None:
-        """Skip one IntegrityId on both counters after the S7-1200 legitimation.
+    def _skip_integrity_ids_after_legitimation(self, legitimated: bool = False) -> None:
+        """Skip IntegrityIds after the session setup of an S7-1200 (key family 01).
 
-        An S7-1215C on FW V4.2 resets the connection when the first data
-        request after legitimation carries the next id of either counter, and
-        accepts it one id later. The handshake itself must start at id 0: the
-        same PLC rejects a session activation sent with id 1. S7-1500 FW 2.6
-        does not need the skip.
+        Without a password, both counters skip one id: an S7-1215C on FW V4.2
+        resets the connection when the first data request carries the next id
+        of either counter, and accepts it one id later. After a password
+        legitimation (``legitimated``) only the read counter skips one: a CPU
+        1211C FW V4.5.2 configured as V4.2 then accepts reads and writes, and
+        refuses the first write with a fatal SystemEvent when the write counter
+        skips too. The handshake itself must start at id 0: the S7-1215C rejects
+        a session activation sent with id 1. S7-1500s (key family 00) need no
+        skip.
         """
         if self.legacy_s7_1500 and self._v1_session_key_family == KeyFamily.S7_1200:
             self._integrity_id_read = (self._integrity_id_read + 1) & 0xFFFFFFFF
-            self._integrity_id_write = (self._integrity_id_write + 1) & 0xFFFFFFFF
+            if not legitimated:
+                self._integrity_id_write = (self._integrity_id_write + 1) & 0xFFFFFFFF
 
     # --- Reassembling a reply split over several PDUs ---
 
@@ -1170,6 +1291,11 @@ class SessionCore:
     # session drives an ``ssl.SSLObject`` over memory BIOs; the clients run the
     # handshake loop, which needs I/O, between `_start_tls_session` and
     # `_tls_session_established`.
+
+    @property
+    def alarm_texts_and_domain_filter(self) -> bool:
+        """Whether an alarm subscription may send the domain filter and texts; see ``_alarm_texts_and_domain_filter``."""
+        return _alarm_texts_and_domain_filter(self._v1_session_key_family, self._server_session_version)
 
     def peer_certificate_fingerprint(self) -> Optional[bytes]:
         """SHA-256 of the TLS certificate the PLC presented, or None without TLS.
@@ -1311,7 +1437,23 @@ class SessionCore:
                 int(self._v1_session_key_family),
             )
             return None
+        if self._renewal_peer in _REFUSED_RENEWALS:
+            logger.info(
+                "Automatic SessionKey renewal is not sent to %s:%d, which refused one earlier; "
+                "the PLC ends the session when the key expires, so reconnect before then",
+                *self._renewal_peer,
+            )
+            return None
         return interval
+
+    def _renewal_refused(self) -> None:
+        """Remember that this S7-1500 refused a renewal, so its later sessions send none."""
+        if self._v1_session_key_family == KeyFamily.S7_1500:
+            _REFUSED_RENEWALS.add(self._renewal_peer)
+            logger.warning(
+                "%s:%d refused the SessionKey renewal; later sessions to it in this process will not renew",
+                *self._renewal_peer,
+            )
 
     def _renewal_challenge_payload(self) -> bytes:
         """The GetVarSubStreamed that reads a renewal challenge while the old key is active.
@@ -1352,6 +1494,7 @@ class SessionCore:
     def _session_activate_payload(self) -> bytes:
         """The SetVariable that activates the V3 session after the SecurityKey handshake (address 323 = USINT(5))."""
         logger.debug("Session activation: SET_VARIABLE addr 323 = USINT(5)")
+        self._activation_key_qualifier = self._sequence_number
         return _build_session_activate_payload(self._session_id, self._sequence_number)
 
     def _session_activated(self) -> None:
@@ -1360,6 +1503,12 @@ class SessionCore:
             # Not fatal: no PLC is known to need it, and the emulator has no SetVariable.
             logger.warning("Session activation answered with the generic error function")
             return
+        if self.legacy_s7_1500 and self._v1_session_key_family == KeyFamily.S7_1500:
+            # The activation's ObjectQualifier carries its sequence number as KEY_QUALIFIER,
+            # and the PLC expects the next write-class IntegrityId to follow it: TIA Portal
+            # and a WinCC panel activate with 4 and write with 5. A CPU 1512SP F-1 PN FW V2.6
+            # answered any lower id with a fatal SERVICE_REQUEST_PARSING_ERROR.
+            self._integrity_id_write = (self._activation_key_qualifier + 1) & 0xFFFFFFFF
         logger.info("Session activation completed")
 
     def _encode_delete_session(self) -> bytes:
@@ -1414,6 +1563,7 @@ class SessionCore:
         self._with_integrity_id = False
         self._integrity_id_read = 0
         self._integrity_id_write = 0
+        self._activation_key_qualifier = 0
         self._protection_level = None
         self._notification_frames.clear()
         self._notification_frame_overflows = 0

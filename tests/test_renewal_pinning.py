@@ -51,7 +51,7 @@ SCHEDULE_CASES: dict[str, tuple[Optional[float], bool, bool, KeyFamily]] = {
     "no_interval": (None, True, True, KeyFamily.S7_1200),
     "no_session_key": (3600.0, False, True, KeyFamily.S7_1200),
     "not_connected": (3600.0, True, False, KeyFamily.S7_1200),
-    "s7_1500_refuses": (3600.0, True, True, KeyFamily.S7_1500),
+    "s7_1500": (3600.0, True, True, KeyFamily.S7_1500),
     "plcsim_refuses": (3600.0, True, True, KeyFamily.PLCSIM),
 }
 

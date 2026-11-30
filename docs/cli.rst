@@ -86,6 +86,21 @@ Raw data blocks and state
 ``db-read`` prints hex and ``db-write`` takes ``--hex``. ``state`` prints
 ``RUN``, ``STOP`` or ``UNKNOWN``.
 
+PLC information
+---------------
+
+.. code-block:: console
+
+   s7commplus info --host 192.168.1.10
+   s7commplus info --host 192.168.1.10 --tls --json
+
+``info`` prints what the PLC reports when the session is set up: the module,
+article number and firmware (from the device string the PLC sends at connect,
+for example ``1;6ES7 512-1SK01-0AB0;V1.8``), the CPU state, the protocol version,
+TLS and the certificate fingerprint, the SessionKey in use, the protection level
+and the OMS versions. It sends no request beyond the CPU-state read.
+``Client.device_info`` and ``Client.session_key_fingerprint`` give the same in code.
+
 Logging
 -------
 

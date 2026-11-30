@@ -681,6 +681,11 @@ class TestDecodePValue:
         data = bytes.fromhex("90808213 0000000000000000 02 04 01010000")
         assert decode_blob_element(data, 0) == (0x02000113, b"\x01\x01\x00\x00", len(data))
 
+    def test_type_safe_blob_flags_0x83_from_s7_1500_v1_8(self) -> None:
+        # CPU 1512SP F-1 PN FW V1.8.4: the alarm's DINT associated value 424242, flags VLQ 81 03
+        data = bytes.fromhex("90808007 0000000000000000 8103 04 00067932")
+        assert decode_blob_element(data, 0) == (0x02000007, bytes.fromhex("00067932"), len(data))
+
     def test_type_safe_blob_flags_0x03_keep_the_length_layout(self) -> None:
         data = b"\x02" + bytes(8) + b"\x03" + b"\x02\xaa\xbb"
         assert decode_blob_element(data, 0) == (2, b"\xaa\xbb", len(data))
@@ -1179,6 +1184,18 @@ class TestParseOrRaiseForReturnValue:
         assert excinfo.value.return_value == 0x8020AB001992FFF4
         assert str(excinfo.value) == (
             "EXPLORE failed: PLC returned 0x8020AB001992FFF4 (OBJECT_NOT_FOUND (-12), generic INVALID_ARGUMENT_VALUE (43))"
+        )
+
+    def test_access_denied_says_to_log_in(self) -> None:
+        # What an S7-1200 (CPU 1211C FW V4.7, TLS, protection level 4) answers before a login
+        response = encode_uint64_vlq(0xAFF4830002ECFF9C) + bytes(4)
+        with pytest.raises(S7ReturnValueError) as excinfo:
+            parse_or_raise_for_return_value(response, "Program object list")
+        assert str(excinfo.value) == (
+            "Program object list failed: PLC returned 0xAFF4830002ECFF9C "
+            "(SERVICE_ACCESS_DENIED (-100), generic ACCESS_DENIED (3)). "
+            "The session's access level does not allow it; log in with a password that grants this access "
+            "(connect(password=...), or authenticate() on a TLS session)"
         )
 
     # 0x20278000009A0013: code 19 with bit 63 clear, from a CPU 1512SP-1 PN V2.9 (#129)

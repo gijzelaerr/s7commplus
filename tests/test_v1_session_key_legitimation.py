@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
+
 from s7commplus.v1_session_key.keys import KeyFamily
 from s7commplus.v1_session_key.legitimation import solve_legitimate_challenge_real_plc
 
@@ -318,11 +320,17 @@ def test_solve_legitimate_challenge_plcsim_vector() -> None:
     assert blob == expected
 
 
-def test_v1_legitimation_payload_layout_plcsim() -> None:
-    """The SET_VAR_SUBSTREAMED legitimation request layout PLCSIM accepts."""
+@pytest.mark.parametrize("family", [KeyFamily.PLCSIM, KeyFamily.S7_1200, KeyFamily.S7_1500])
+def test_v1_legitimation_payload_layout(family: KeyFamily) -> None:
+    """The SET_VAR_SUBSTREAMED legitimation request every key family accepts (#34).
+
+    PLCSIM (HarpoS7), a CPU 1512C-1 PN FW V2.9 and a CPU 1511-1 PN FW V2.9.9
+    (key family 00) and a CPU 1211C FW V4.5.2 configured as V4.2 (key family 01)
+    accept this layout. The sequence number is not in it.
+    """
     from s7commplus.connection import _build_v1_legitimation_payload
 
-    payload = _build_v1_legitimation_payload(0x70000F8F, 5, b"\xaa" * 8, KeyFamily.PLCSIM)
+    payload = _build_v1_legitimation_payload(0x70000F8F, 5, b"\xaa" * 8, family)
 
     assert payload == bytes.fromhex(
         "70000f8f"  # InObjectId
@@ -336,31 +344,18 @@ def test_v1_legitimation_payload_layout_plcsim() -> None:
     )
 
 
-def test_v1_legitimation_payload_layout_real_plc() -> None:
-    """S7-1200 and S7-1500 keep the pre-existing (master) legitimation layout byte-for-byte."""
+def test_v1_legitimation_payload_ignores_the_sequence_number() -> None:
+    """The layout sent before put the sequence number in the key qualifier and after the blob."""
     from s7commplus.connection import _build_v1_legitimation_payload
 
-    expected = bytes.fromhex(
-        "00001234"  # InObjectId
-        "2004"  # item intro
-        "01"  # ItemNumber
-        "8e36"  # address 1846 (VLQ)
-        "000004e88969001200000000896a001300896b000400000007"  # object qualifier, key qualifier = sequence
-        "01"  # ItemNumber for the value
-        "001400"  # fill, BLOB, fill
-        "04"  # blob length (VLQ)
-        "01020304"  # blob
-        "07"  # sequence number (VLQ)
-        "000000"  # trailing fill (IntegrityId spliced before it)
-    )
-
     for family in (KeyFamily.S7_1200, KeyFamily.S7_1500):
-        assert _build_v1_legitimation_payload(0x1234, 7, b"\x01\x02\x03\x04", family) == expected
+        assert _build_v1_legitimation_payload(0x1234, 7, b"\x01", family) == _build_v1_legitimation_payload(
+            0x1234, 9, b"\x01", family
+        )
 
 
-def test_v1_legitimation_integrity_tail_is_gated_on_family() -> None:
+def test_v1_legitimation_integrity_tail_is_four_for_every_family() -> None:
     from s7commplus.connection import _v1_legitimation_integrity_tail
 
-    assert _v1_legitimation_integrity_tail(KeyFamily.PLCSIM) == 4
-    assert _v1_legitimation_integrity_tail(KeyFamily.S7_1200) == 3
-    assert _v1_legitimation_integrity_tail(KeyFamily.S7_1500) == 3
+    for family in (KeyFamily.PLCSIM, KeyFamily.S7_1200, KeyFamily.S7_1500):
+        assert _v1_legitimation_integrity_tail(family) == 4

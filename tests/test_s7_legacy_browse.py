@@ -237,8 +237,17 @@ async def test_async_raw_db_reads_use_profile_qualifier(enabled: bool) -> None:
     assert client._connection.send_request.call_args.args[1] == _build_read_payload([_DB_READ_ITEM], version)
 
 
-@pytest.mark.parametrize("family, skipped", [(KeyFamily.S7_1200, 1), (KeyFamily.S7_1500, 0)])
-def test_s7_1200_legitimation_skips_one_integrity_id(family: KeyFamily, skipped: int) -> None:
+@pytest.mark.parametrize(
+    "family, legitimated, skipped",
+    [
+        (KeyFamily.S7_1200, False, (1, 1)),
+        # After a password legitimation only the read counter skips (CPU 1211C FW V4.5.2 as V4.2).
+        (KeyFamily.S7_1200, True, (1, 0)),
+        (KeyFamily.S7_1500, False, (0, 0)),
+        (KeyFamily.S7_1500, True, (0, 0)),
+    ],
+)
+def test_s7_1200_legitimation_skips_integrity_ids(family: KeyFamily, legitimated: bool, skipped: tuple[int, int]) -> None:
     """Applies to family 01 under the V1 SessionKey profile only."""
     from s7commplus.async_client import S7CommPlusAsyncClient
 
@@ -248,8 +257,8 @@ def test_s7_1200_legitimation_skips_one_integrity_id(family: KeyFamily, skipped:
     for client in (_connection(), async_client._connection):
         client._v1_session_key_family = family
         client._integrity_id_read, client._integrity_id_write = 1, 2
-        client._skip_integrity_ids_after_legitimation()
-        assert (client._integrity_id_read, client._integrity_id_write) == (1 + skipped, 2 + skipped)
+        client._skip_integrity_ids_after_legitimation(legitimated=legitimated)
+        assert (client._integrity_id_read, client._integrity_id_write) == (1 + skipped[0], 2 + skipped[1])
 
 
 async def test_async_system_event_between_fragments_is_skipped() -> None:

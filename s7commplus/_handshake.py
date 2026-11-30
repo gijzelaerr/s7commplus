@@ -17,7 +17,9 @@ from .error import S7AuthenticationError, S7ConnectionError
 from .legitimation import iter_struct_elements
 from .protocol import (
     DataType,
+    ErrorSource,
     FunctionCode,
+    GenericError,
     Ids,
     LegitimationId,
     ObjectId,
@@ -64,6 +66,15 @@ def _log_create_object_return_value(return_value: int, tls_active: bool) -> None
             return_value,
         )
         return
+    if not ReturnValue.from_int(return_value).failed:
+        # A status, not an error: an S7-1500 on FW V1.8.4 answers every session with
+        # 0x...0011 (SESSION_PRE_LEGITIMIZED), the key probe once per candidate.
+        logger.info(
+            "CreateObject returned status 0x%X (%s); continuing to parse the returned session data",
+            return_value,
+            ReturnValue.from_int(return_value),
+        )
+        return
     logger.warning(
         "CreateObject returned non-zero 0x%X; continuing to parse the returned session data",
         return_value,
@@ -84,6 +95,20 @@ def _create_object_without_session_message(return_value: int) -> str:
     message = f"CreateObject response has no session ObjectId; the PLC returned {result} (0x{return_value:016X})"
     if result.failed and not result.source and result.code == ServiceResult.SERVICE_TLS_ONLY:
         message += ". The PLC accepts only TLS sessions; connect with use_tls=True"
+    return message
+
+
+def _refused_session_message(return_value: int) -> str:
+    """Say why a CreateObject reply without a ServerSessionVersion refused the session.
+
+    When its connection resources are used up, an S7-1200 (CPU 1211C FW V4.7)
+    and S7-1500s (FW V2.9 and V4.1) still send session ObjectIds but no
+    ServerSessionVersion, and the ReturnValue ``SERVICE_TOO_MANY_SESSIONS``.
+    """
+    result = ReturnValue.from_int(return_value)
+    message = f"The PLC refused the session: it returned {result} (0x{return_value:016X})"
+    if not result.source and result.code == ServiceResult.SERVICE_TOO_MANY_SESSIONS:
+        message += ". It has no free connection resources; close other sessions (TIA Portal, HMIs, other clients) and retry"
     return message
 
 
@@ -490,16 +515,25 @@ def _check_legitimation_response(payload: bytes, function: Optional[int] = None)
 
     A return value whose code is one of the delegitimated codes means the
     password was wrong and raises :class:`S7AuthenticationError`, as
-    :func:`_check_v1_legitimation_response` does on the V1 path. Every other
-    refusal is left to :func:`_check_set_variable_response`.
+    :func:`_check_v1_legitimation_response` does on the V1 path. So does an
+    access-denied answer from the security subsystem (``0x80008318FFFFFF9C``),
+    which is how a CPU 1211C FW V4.7 refuses a wrong access-level password and a
+    CPU 1512SP F-1 PN FW V4.1 a wrong UMAC password. The rule also applies when a
+    UMAC login is refused for another reason, so a wrong user name refused the
+    same way reads as a wrong password too. Every other refusal is left to
+    :func:`_check_set_variable_response`.
     """
     if function != FunctionCode.ERROR and payload:
         try:
             return_value, _ = decode_uint64_vlq(payload, 0)
         except ValueError:
             return_value = None
-        if return_value is not None and ReturnValue.from_int(return_value).code in _LEGITIMATION_REJECTED:
-            raise S7AuthenticationError(f"Legitimation rejected by PLC (wrong password): return_value=0x{return_value:X}")
+        decoded = ReturnValue.from_int(return_value) if return_value is not None else None
+        if decoded is not None and (
+            decoded.code in _LEGITIMATION_REJECTED
+            or (decoded.source == ErrorSource.SECU and decoded.generic == GenericError.ACCESS_DENIED)
+        ):
+            raise S7AuthenticationError(f"Legitimation rejected by PLC (wrong password): return_value=0x{decoded.raw:X}")
     _check_set_variable_response(payload, function)
 
 
@@ -534,47 +568,39 @@ def _build_v1_get_var_substreamed_payload(
 def _v1_legitimation_integrity_tail(family: KeyFamily) -> int:
     """Trailing fill bytes of the legitimation ``SET_VAR_SUBSTREAMED`` request.
 
-    PLCSIM's layout leaves four bytes for the IntegrityId; the real-PLC layouts
-    are unchanged from before (three), matching master.
+    Every key family takes the IntegrityId before a four-byte fill; see
+    :func:`_build_v1_legitimation_payload`. ``family`` is kept so callers need
+    not change.
     """
-    return 4 if family == KeyFamily.PLCSIM else 3
+    return 4
 
 
 def _build_v1_legitimation_payload(session_id: int, sequence_number: int, legitimation_blob: bytes, family: KeyFamily) -> bytes:
     """SET_VAR_SUBSTREAMED writing the solved legitimation blob to address 1846.
 
-    Two layouts, chosen by key family. PLCSIM (family 03) needs the item intro
-    without an item-number byte, an object qualifier with key qualifier 1, and a
-    four-byte trailing fill (captured from HarpoS7). The real-PLC families keep
-    the pre-existing layout byte-for-byte: an item-number byte after the
-    qualifier, the sequence number as the key qualifier, and a ``VLQ(seq)`` plus
-    three-byte fill — none of them has been seen with the PLCSIM layout, and the
-    change must not silently alter their requests.
-    """
-    if family == KeyFamily.PLCSIM:
-        oq = encode_object_qualifier(key_qualifier=1, protocol_version=ProtocolVersion.V1)
-        payload = struct.pack(">I", session_id)
-        payload += bytes([0x20, 0x04, 0x01])
-        payload += encode_uint32_vlq(LegitimationId.LEGITIMATE)  # 1846
-        payload += oq
-        payload += bytes([0x00, DataType.BLOB, 0x00])
-        payload += encode_uint32_vlq(len(legitimation_blob))
-        payload += legitimation_blob
-        payload += struct.pack(">I", 0)  # trailing fill (the IntegrityId is spliced before it)
-        return payload
+    One layout for every key family: the item intro without an item-number
+    byte, an object qualifier with key qualifier 1, the BLOB, and a four-byte
+    trailing fill that the IntegrityId is spliced before. PLCSIM's (family 03,
+    captured from HarpoS7) was the first seen. A client that legitimates without
+    TLS on a CPU 1512C-1 PN FW V2.9 (key family 00) sends the same layout, and
+    the CPU accepts the password with it (#34). So do a CPU 1211C FW V4.5.2
+    configured as V4.2 (key family 01) and a CPU 1511-1 PN FW V2.9.9 (key family
+    00, no password set). All three refused the layout sent before, which had an
+    item-number byte, the sequence number as the key qualifier and a three-byte
+    fill, with ReturnValue ``0x8318890001E1FFFE`` (low 16 bits -2).
 
-    oq = encode_object_qualifier(key_qualifier=sequence_number, protocol_version=ProtocolVersion.V1)
+    ``sequence_number`` and ``family`` no longer change the payload; they are
+    kept so callers need not change.
+    """
+    oq = encode_object_qualifier(key_qualifier=1, protocol_version=ProtocolVersion.V1)
     payload = struct.pack(">I", session_id)
-    payload += bytes([0x20, 0x04])
-    payload += encode_uint32_vlq(1)  # ItemNumber
+    payload += bytes([0x20, 0x04, 0x01])
     payload += encode_uint32_vlq(LegitimationId.LEGITIMATE)  # 1846
     payload += oq
-    payload += encode_uint32_vlq(1)  # ItemNumber for the value
     payload += bytes([0x00, DataType.BLOB, 0x00])
     payload += encode_uint32_vlq(len(legitimation_blob))
     payload += legitimation_blob
-    payload += encode_uint32_vlq(sequence_number)
-    payload += bytes(3)  # trailing fill (the IntegrityId is spliced before it)
+    payload += struct.pack(">I", 0)  # trailing fill (the IntegrityId is spliced before it)
     return payload
 
 
@@ -656,14 +682,15 @@ def _build_session_activate_payload(session_id: int, sequence_number: int) -> by
 def _renews_session_key(family: Optional[KeyFamily]) -> bool:
     """Whether a legacy session of this key family renews its SessionKey on a timer.
 
-    Only a CPU 1214C FW V4.2 (key family 01) is known to accept the SecurityKey
-    write to address 1830 on an established session (#169). S7-1500 CPUs (key
-    family 00: 1512C-1 PN FW V2.5, 1517-3 PN/DP FW V2.9 and V3.0) refuse it with
-    a fatal SystemEvent, request parsing error, and the connection is lost; a
-    1517-3 FW V3.0 did so for six request layouts (#184). PLCSIM Advanced FW V2.8 (key family 03) resets
-    the connection, with the SET_VARIABLE layout and with the session-setup
-    SET_MULTI_VARIABLES one (#83). On those two a renewal would end the session
-    it is meant to extend, so none is sent; the CPU ends the session when the
-    key expires, after one hour on the 1517-3.
+    A CPU 1214C FW V4.2 (key family 01) accepts the SecurityKey write to address
+    1830 on an established session (#169). S7-1500 CPUs (key family 00) refused
+    it with a fatal SystemEvent, request parsing error (1512C-1 PN FW V2.5,
+    1517-3 PN/DP FW V2.9 and V3.0, #184), because its write IntegrityId did not
+    follow the session activation's. With that fixed (#248), a CPU 1512SP F-1 PN
+    FW V2.6 accepts the renewal, as it does TIA Portal's every 30 minutes. A
+    family-00 PLC that still refuses one is not renewed again in this process
+    (see ``SessionCore._renewal_refused``). PLCSIM Advanced FW V2.8 (key family
+    03) resets the connection, with the SET_VARIABLE layout and with the
+    session-setup SET_MULTI_VARIABLES one (#83), so it gets no renewal.
     """
-    return family == KeyFamily.S7_1200
+    return family in (KeyFamily.S7_1200, KeyFamily.S7_1500)

@@ -39,13 +39,13 @@ from .connection import (
     _MAX_QUEUED_NOTIFICATION_FRAMES,
     SessionKeyAuthenticationDependencyError,
     SessionKeyCandidateRejectedError,
-    _alarm_texts_and_domain_filter,
     _check_legitimation_response,
     _check_v1_legitimation_response,
     _build_subscription_credit_frame,
     _check_certificate_pin,
     _parse_get_var_substreamed_response,
     _parse_protection_level_response,
+    FamilyOnlyFingerprintError,
     _resolve_session_key_fingerprint,
     _sends_session_activation,
     _tls_key_log,
@@ -124,6 +124,7 @@ class S7CommPlusAsyncConnection(SessionCore):
         # V2+ IntegrityId tracking
         self._integrity_id_read: int = 0
         self._integrity_id_write: int = 0
+        self._activation_key_qualifier: int = 0
         self._with_integrity_id: bool = False
 
         # TLS state — TLS records are tunneled inside COTP DT frames via MemoryBIO
@@ -160,6 +161,7 @@ class S7CommPlusAsyncConnection(SessionCore):
         self._session_key: Optional[bytes] = None
         self._v1_session_key_public_key: bytes = b""
         self._v1_session_key_family = KeyFamily.S7_1500
+        self._renewal_peer: tuple[str, int] = ("", 0)
         self._session_key_fingerprint_override: Optional[str] = None
         self._session_key_refresh_interval: Optional[float] = _DEFAULT_LEGACY_SESSION_KEY_REFRESH_INTERVAL
         self._session_key_refresh_task: Optional[asyncio.Task[None]] = None
@@ -260,11 +262,6 @@ class S7CommPlusAsyncConnection(SessionCore):
         """
         return _write_delete_qualifier_version(self._v1_session_key_family, self._protocol_version, self.object_qualifier_version)
 
-    @property
-    def alarm_texts_and_domain_filter(self) -> bool:
-        """Whether an alarm subscription may send the domain filter and texts; see ``_alarm_texts_and_domain_filter``."""
-        return _alarm_texts_and_domain_filter(self._v1_session_key_family)
-
     async def connect(self, p: dict[str, Any], fingerprint: Optional[str] = None) -> None:
         """Open one transport and session with the client's ``connect()`` arguments ``p``.
 
@@ -272,6 +269,7 @@ class S7CommPlusAsyncConnection(SessionCore):
         with a password over TLS is left to the client.
         """
         self._host = p["host"]
+        self._renewal_peer = (p["host"], p["port"])
         use_tls = p["use_tls"]
         self._legacy_s7_1500 = p["legacy_s7_1500"]
         self._session_key_refresh_interval = p["legacy_session_key_refresh_interval"]
@@ -311,6 +309,11 @@ class S7CommPlusAsyncConnection(SessionCore):
             self._session_key_fingerprint_override = _resolve_session_key_fingerprint(
                 self._public_key_fingerprint, self._session_key_fingerprint_override
             )
+            if self._session_key_fingerprint_override is None:
+                unadvertised_family = self._unadvertised_key_family()
+                if unadvertised_family is not None:
+                    # The client probes the family's bundled keys on fresh sessions.
+                    raise FamilyOnlyFingerprintError(unadvertised_family)
 
             # After CreateObject (which always uses V1 framing), data PDUs over TLS
             # use ProtocolVersion V2 on a real S7-1500 (matches the C# reference driver).
@@ -364,7 +367,7 @@ class S7CommPlusAsyncConnection(SessionCore):
                     await self._post_auth_legitimation(p["password"])
                 else:
                     logger.info("No PLC password supplied; skipping post-auth legitimation")
-                self._skip_integrity_ids_after_legitimation()
+                self._skip_integrity_ids_after_legitimation(legitimated=bool(p["password"]))
 
             self._protection_level = await self._get_effective_protection_level()
             if self._protection_level is not None:
@@ -398,11 +401,10 @@ class S7CommPlusAsyncConnection(SessionCore):
         # Step 1: COTP handshake with the TSAP for the selected client role
         await self._cotp_connect(S7COMMPLUS_LOCAL_TSAP, remote_tsap_for_connection_type(p["connection_type"]))
 
-        # Step 2: InitSSL handshake
-        await self._init_ssl()
-
-        # Step 3: TLS activation (between InitSSL and CreateObject)
+        # Steps 2 and 3: InitSSL, then TLS, before CreateObject. InitSSL is sent only when
+        # TLS follows, as in the sync client (S7CommPlusConnection.connect, #34).
         if p["use_tls"]:
+            await self._init_ssl()
             await self._activate_tls(tls_cert=p["tls_cert"], tls_key=p["tls_key"], tls_ca=p["tls_ca"])
 
         # Step 4: S7CommPlus session setup (CreateObject)
@@ -592,6 +594,7 @@ class S7CommPlusAsyncConnection(SessionCore):
         except Exception as exc:
             failure = S7ConnectionError(f"Legacy SessionKey renewal failed: {exc}")
             logger.error("%s", failure)
+            self._renewal_refused()
             self._session_key_refresh_error = failure
             self._session_ready = False
             self._session_id = 0
@@ -841,7 +844,7 @@ class S7CommPlusAsyncConnection(SessionCore):
             raise S7ConnectionError(f"Expected COTP CC, got {payload[1]:#04x}")
 
     async def _init_ssl(self) -> None:
-        """Send InitSSL request (required before CreateObject)."""
+        """Send InitSSL request, before TLS and CreateObject; only when TLS follows."""
         pending = self._encode_init_ssl()
         await self._send_cotp_dt(pending.frame)
         self._check_init_ssl_reply(await self._recv_cotp_dt())

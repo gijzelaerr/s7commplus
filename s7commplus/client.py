@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from typing import Any, Concatenate, Literal, Optional, ParamSpec, TypeAlias, TypeVar
 
+from .devices import DeviceInfo
 from .error import (
     S7ConnectionError,
     S7NotConnectedError,
@@ -65,6 +66,7 @@ from .connection import (
     _request_frame_overhead,
 )
 from .protocol import (
+    OperatingStateRequest,
     OPERATING_STATE_RUN_OBSERVED,
     OPERATING_STATE_STOP_OBSERVED,
     DataType,
@@ -160,6 +162,32 @@ class ProgramObject(Mapping[str, Any]):
 
     def __len__(self) -> int:
         return len(dataclasses.fields(self)) + 1
+
+
+# How often set_plc_operating_state() reads the state back while it waits.
+_OPERATING_STATE_POLL_INTERVAL = 0.2
+
+# The clients' set_plc_operating_state() bodies differ only by await (tests/test_client_parity.py),
+# so each module names its own sleep the same way.
+_sleep = time.sleep
+
+
+def _operating_state_target(state: int) -> tuple[OperatingStateRequest, str]:
+    """The request and the state ``get_cpu_state()`` reports once it took effect.
+
+    Raises:
+        ValueError: ``state`` is not an ``OperatingStateRequest`` value.
+        NotImplementedError: ``state`` is one of the values no PLC has confirmed.
+    """
+    requested = OperatingStateRequest(state)
+    if requested == OperatingStateRequest.STOP:
+        return requested, "STOP"
+    if requested == OperatingStateRequest.RUN:
+        return requested, "RUN"
+    raise NotImplementedError(
+        f"{requested.name} has not been validated on a PLC; only STOP and RUN are "
+        "(https://github.com/gijzelaerr/s7commplus/issues/8)"
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -679,6 +707,8 @@ class S7CommPlusClient(_ClientMethods):
         self._subscription_relation_id = 0x7FFFC001
         self._subscriptions = SubscriptionRegistry()
         self._alarm_subscription_ids: set[int] = set()
+        # Deleted alarm subscriptions whose late frames are dropped, not returned.
+        self._retired_alarm_subscription_ids: set[int] = set()
         self._alarm_notification_frames: deque[bytes] = deque(maxlen=100)
         self._symbol_catalog: Optional[SymbolCatalog] = None
         # Most items one multi-item read or write request carries; a larger batch
@@ -792,6 +822,24 @@ class S7CommPlusClient(_ClientMethods):
             return None
         return self._connection.session_oms_version
 
+    @property
+    def device_info(self) -> Optional[DeviceInfo]:
+        """Order number, firmware and module name the PLC reported, or ``None``.
+
+        Read from the device string of the ServerSessionVersion the PLC sends at
+        connect, e.g. ``1;6ES7 512-1SK01-0AB0;V1.8``; no extra request is made.
+        """
+        if self._connection is None:
+            return None
+        return self._connection.device_info
+
+    @property
+    def session_key_fingerprint(self) -> Optional[str]:
+        """Public key of the V1 SessionKey in use, ``family:key id``; ``None`` on TLS or without one."""
+        if self._connection is None:
+            return None
+        return self._connection.session_key_fingerprint
+
     def connect(
         self,
         host: str,
@@ -838,11 +886,11 @@ class S7CommPlusClient(_ClientMethods):
             allow_legacy_key_fallback: Try known same-family public keys on
                 fresh sessions when a legacy PLC omits its key id.
             legacy_session_key_refresh_interval: Seconds between legacy
-                SessionKey renewals, or ``None`` to disable them. Only an
-                S7-1200 (key family 01) renews; an S7-1500 or PLCSIM session
-                without TLS refuses the renewal, so none is sent and the PLC
-                ends the session when the key expires (after one hour on a
-                CPU 1517-3).
+                SessionKey renewals, or ``None`` to disable them. S7-1200 (key
+                family 01) and S7-1500 (key family 00) sessions without TLS
+                renew; PLCSIM refuses the renewal, so none is sent and the PLC
+                ends the session when the key expires. An S7-1500 that refuses
+                a renewal is not renewed again in this process.
             timeout: Seconds for the TCP connect and the COTP, InitSSL, TLS
                 and CreateObject handshake together.
             request_timeout: Seconds to wait for each reply once the handshake
@@ -1054,6 +1102,7 @@ class S7CommPlusClient(_ClientMethods):
         """
         self._subscriptions.clear()
         self._alarm_subscription_ids.clear()
+        self._retired_alarm_subscription_ids.clear()
         self._alarm_notification_frames.clear()
         if self._connection is not None:
             try:
@@ -1135,6 +1184,7 @@ class S7CommPlusClient(_ClientMethods):
         """Disconnect from PLC."""
         self._subscriptions.clear()
         self._alarm_subscription_ids.clear()
+        self._retired_alarm_subscription_ids.clear()
         self._alarm_notification_frames.clear()
         if self._connection:
             self._connection.disconnect()
@@ -1743,27 +1793,55 @@ class S7CommPlusClient(_ClientMethods):
         raw = self.explore(explore_id, attributes)
         return find_and_decompress(raw)
 
-    def set_plc_operating_state(self, state: int) -> None:
-        """Change the PLC operating state (RUN/STOP). Not implemented yet.
+    def set_plc_operating_state(self, state: int, timeout: Optional[float] = 20.0) -> None:
+        """Change the PLC operating state to STOP or RUN, and wait until the CPU is there.
 
-        Earlier versions sent a guessed INVOKE request, never checked the PLC's
-        answer and numbered the states differently from the PLC's
-        ``OperatingStateREQ`` values (`OperatingStateRequest`), so they could
-        report success when nothing changed. The request that
-        :meth:`request_operating_state` sends has been confirmed on one PLC
-        only (issue #8); until it is validated more widely, this refuses
-        without sending anything.
+        Sends the request of :meth:`request_operating_state`, raises if the PLC
+        refuses it, then reads the state back with :meth:`get_cpu_state` until it
+        matches. A CPU takes a moment after acknowledging the request, more for
+        RUN, which runs the startup and may report ``"UNKNOWN"`` meanwhile. A PLC
+        that reports ``"UNKNOWN"`` before the request too does not report its
+        state, and is not waited for.
+
+        .. warning::
+
+            This stops or starts the PLC program. Use it only on a controller
+            where that is safe. ``STOP`` and ``RUN`` are confirmed on five CPUs (issue #8): a CPU 1211C FW
+            V4.7, a CPU 1511-1 PN FW V2.9, a CPU 1512C-1 PN FW V2.9, and two CPU 1512SP
+            F-1 PN at FW V2.6 (without TLS) and V4.1. ``RESET_RETENTIVE`` and
+            ``RUN_REDUNDANT`` are untested and refused.
 
         Args:
-            state: Target operating state.
+            state: ``OperatingStateRequest.STOP`` or ``OperatingStateRequest.RUN``.
+            timeout: Seconds to wait for the CPU to report the state, or ``None``
+                not to wait.
 
         Raises:
-            NotImplementedError: Always.
+            ValueError: ``state`` is not an ``OperatingStateRequest`` value.
+            NotImplementedError: ``state`` is ``RESET_RETENTIVE`` or ``RUN_REDUNDANT``;
+                nothing is sent.
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ReturnValueError: If the PLC refuses the request.
+            S7TimeoutError: If the CPU does not report ``state`` within ``timeout``.
         """
-        raise NotImplementedError(
-            "Changing the PLC operating state is not implemented yet: the request has been validated "
-            "on one PLC only (https://github.com/gijzelaerr/s7commplus/issues/8)"
-        )
+        requested, target = _operating_state_target(state)
+        _check_timeout("timeout", timeout)
+        # A CPU in startup reports "UNKNOWN" for a moment (a CPU 1512SP F-1 PN FW V3.0
+        # for about a second after RUN), so "UNKNOWN" only ends the wait for a PLC
+        # that did not report its state before the request either.
+        reports_state = timeout is not None and (self.get_cpu_state()) != "UNKNOWN"
+        change = self.request_operating_state(requested)
+        parse_or_raise_for_return_value(change.response, f"operating-state request {requested.name}")
+        if timeout is None:
+            return
+        deadline = time.monotonic() + timeout
+        while True:
+            reached = self.get_cpu_state()
+            if reached == target or (reached == "UNKNOWN" and not reports_state):
+                return
+            if time.monotonic() >= deadline:
+                raise S7TimeoutError(f"The CPU reports {reached}, not {target}, {timeout:g} s after the request was accepted")
+            _sleep(_OPERATING_STATE_POLL_INTERVAL)
 
     @_retry_on_dropped_connection
     def get_cpu_state(self) -> str:
@@ -1787,13 +1865,13 @@ class S7CommPlusClient(_ClientMethods):
 
         .. warning::
 
-            **Experimental.** ``STOP`` and ``RUN`` have been confirmed on one
-            PLC only, a CPU 1512C-1 PN with firmware V2.9, over TLS. Other CPUs,
-            firmware versions and the other
+            ``STOP`` and ``RUN`` are confirmed on five CPUs (issue #8): a CPU 1211C FW
+            V4.7, a CPU 1511-1 PN FW V2.9, a CPU 1512C-1 PN FW V2.9, and two CPU 1512SP
+            F-1 PN at FW V2.6 (without TLS) and V4.1. The other
             :class:`~s7commplus.protocol.OperatingStateRequest` values are
-            untested; the validation of this write path is issue
-            `#8 <https://github.com/gijzelaerr/s7commplus/issues/8>`_. Use only
-            against a dedicated, non-production, non-safety-critical controller.
+            untested. Use only against a dedicated, non-production,
+            non-safety-critical controller. :meth:`set_plc_operating_state`
+            sends the same request, checks the answer and waits for the state.
 
         Unlike most methods, this one does **not** raise on a non-zero
         ReturnValue: it returns the request bytes, response bytes and ReturnValue
@@ -2232,6 +2310,10 @@ class S7CommPlusClient(_ClientMethods):
             if frame_subscription_id in self._alarm_subscription_ids:
                 self._alarm_notification_frames.append(frame)
                 continue
+            if frame_subscription_id in self._retired_alarm_subscription_ids and not self._subscriptions.contains(
+                frame_subscription_id
+            ):
+                continue  # a late frame of a deleted alarm subscription (the PLC reuses freed IDs)
             notification = parse_subscription_notification(frame)
             matched, credit_update = self._subscriptions.route(notification)
             if not matched:
@@ -2271,33 +2353,30 @@ class S7CommPlusClient(_ClientMethods):
         )
 
     def delete_subscription(self, subscription_id: int) -> None:
-        """Delete the session's data change subscriptions.
+        """Delete one data change subscription.
 
         .. warning:: This method is **experimental** and may change.
 
-        Like the reference driver, this deletes the session's subscription
-        container rather than the one subscription, so every data and alarm
-        subscription of the session goes, not only ``subscription_id``.
+        Only ``subscription_id`` goes; the session's other data and alarm
+        subscriptions keep delivering, and new ones can be created.
 
         Args:
-            subscription_id: ID returned by :meth:`create_subscription`, used
-                for logging.
+            subscription_id: ID returned by :meth:`create_subscription`.
+
+        Raises:
+            KeyError: ``subscription_id`` is not a live data subscription of
+                this session; nothing is sent.
         """
         connection = self._require_connected()
-        if connection.subscription_container_id == 0:
-            raise S7RequestError("PLC did not provide a subscription container object")
-
-        # Subscription children are owned by the session's second CreateObject
-        # result. The reference driver deletes that container, not the child ID.
-        payload = build_delete_subscription_request(
-            connection.subscription_container_id, connection.write_delete_qualifier_version
-        )
+        if not self._subscriptions.contains(subscription_id):
+            raise KeyError(f"Unknown subscription {subscription_id:#x}")
+        # Delete the subscription object itself, not the session's subscription
+        # container: new subscriptions are created in that container, so after
+        # deleting it every create fails with OBJECT_NOT_FOUND until the client
+        # reconnects (S7-1200 FW V4.7, S7-1500 FW V2.9 and V4.1).
+        payload = build_delete_subscription_request(subscription_id, connection.write_delete_qualifier_version)
         connection.send_request(FunctionCode.DELETE_OBJECT, payload)
-        for active_id in self._subscriptions.subscription_ids:
-            self._subscriptions.unregister(active_id)
-        self._alarm_subscription_ids.clear()
-        self._alarm_notification_frames.clear()
-        connection._notification_frames.clear()
+        self._subscriptions.unregister(subscription_id)
         logger.info(f"Subscription {subscription_id:#x} deleted")
 
     def create_alarm_subscription(
@@ -2315,10 +2394,10 @@ class S7CommPlusClient(_ClientMethods):
             credit_limit: Notification credit limit. The default of 10 matches
                 the working S7-1500 reference trace.
 
-        On an S7-1200 without TLS (key family 01) the request leaves out the
-        domain filter and the text attributes, which a CPU 1214C FW V4.2 refuses
-        (#173): ``language_ids`` and ``domains`` must be ``None`` there, and the
-        PLC is not asked to send alarm texts.
+        On an S7-1200, with or without TLS, the request leaves out the domain
+        filter and the text attributes, which a CPU 1214C FW V4.2 (#173) and a
+        CPU 1211C FW V4.7 refuse: ``language_ids`` and ``domains`` must be
+        ``None`` there, and the PLC is not asked to send alarm texts.
 
         Returns:
             Subscription object ID assigned by the PLC.
@@ -2347,26 +2426,31 @@ class S7CommPlusClient(_ClientMethods):
             raise S7RequestError(f"Alarm subscription failed: PLC returned {return_value:#x}")
         subscription_id = object_ids[0]
         self._alarm_subscription_ids.add(subscription_id)
+        self._retired_alarm_subscription_ids.discard(subscription_id)  # the PLC reuses freed IDs
         return subscription_id
 
     def delete_alarm_subscription(self, subscription_id: int) -> None:
-        """Delete an alarm subscription created by this client.
+        """Delete one alarm subscription created by this client.
 
-        Like :meth:`delete_subscription`, this deletes the session's whole
-        subscription container, data subscriptions included.
+        Like :meth:`delete_subscription`, only ``subscription_id`` goes; data
+        subscriptions keep delivering. Its queued and late notifications are
+        dropped.
+
+        Raises:
+            KeyError: ``subscription_id`` is not a live alarm subscription of
+                this session; nothing is sent.
         """
         connection = self._require_connected()
-        if connection.subscription_container_id == 0:
-            raise S7RequestError("PLC did not provide a subscription container object")
-        payload = build_delete_alarm_subscription_request(
-            connection.subscription_container_id, connection.write_delete_qualifier_version
-        )
+        if subscription_id not in self._alarm_subscription_ids:
+            raise KeyError(f"Unknown alarm subscription {subscription_id:#x}")
+        payload = build_delete_alarm_subscription_request(subscription_id, connection.write_delete_qualifier_version)
         connection.send_request(FunctionCode.DELETE_OBJECT, payload)
-        for active_id in self._subscriptions.subscription_ids:
-            self._subscriptions.unregister(active_id)
-        self._alarm_subscription_ids.clear()
-        self._alarm_notification_frames.clear()
-        connection._notification_frames.clear()
+        self._alarm_subscription_ids.discard(subscription_id)
+        self._retired_alarm_subscription_ids.add(subscription_id)
+        self._alarm_notification_frames = deque(
+            (frame for frame in self._alarm_notification_frames if notification_subscription_id(frame) != subscription_id),
+            maxlen=self._alarm_notification_frames.maxlen,
+        )
         logger.info(f"Alarm subscription {subscription_id:#x} deleted")
 
     def receive_alarm_notification(
@@ -2398,6 +2482,8 @@ class S7CommPlusClient(_ClientMethods):
                 if matched and credit_update is not None:
                     self._connection.send_subscription_credit(frame_subscription_id, credit_update)
                 continue
+            if frame_subscription_id in self._retired_alarm_subscription_ids:
+                continue  # sent before the PLC deleted that alarm subscription
             return parse_alarm_notification(frame, language_ids)
 
     def _notification_wait(self, timeout: Optional[float]) -> float:

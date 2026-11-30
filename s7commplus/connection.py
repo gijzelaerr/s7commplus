@@ -245,24 +245,14 @@ def _write_delete_qualifier_version(family: Optional[KeyFamily], protocol_versio
     delete are the same DeleteObject of the session's subscription container, and
     the CPU refused the V1 alarm delete with a fatal SystemEvent as well (#136);
     ``write_symbolic`` is the same SetMultiVariables request as ``write_tags``,
-    which that CPU accepts with V2. The S7-1500 keeps the negotiated protocol
-    version, which these requests have always used and which hasn't been checked
-    on hardware.
+    which that CPU accepts with V2. The S7-1500 (key family 00) needs V2 as
+    well: a CPU 1512SP F-1 PN FW V2.6 answers a V1-layout write or subscription
+    delete with a fatal SERVICE_REQUEST_PARSING_ERROR, and a WinCC panel sends
+    both with the V2 layout to that CPU.
     """
-    if family in (KeyFamily.PLCSIM, KeyFamily.S7_1200):
+    if family in (KeyFamily.PLCSIM, KeyFamily.S7_1200, KeyFamily.S7_1500):
         return object_qualifier_version
     return protocol_version
-
-
-def _alarm_texts_and_domain_filter(family: Optional[KeyFamily]) -> bool:
-    """Whether an alarm subscription may send the domain filter and the text attributes.
-
-    A CPU 1214C FW V4.2 (key family 01, no TLS) refuses an alarm subscription
-    carrying ``AlarmDomainFilter`` (7731) and ``SendTexts``/``TextLanguages``
-    (8173/8181) with ``INVALID_AID``, and accepts it without them (#173). Every
-    other PLC keeps the S7-1500 reference layout.
-    """
-    return family != KeyFamily.S7_1200
 
 
 def _request_frame_overhead(with_integrity_id: bool, session_key_active: bool) -> int:
@@ -396,6 +386,7 @@ class S7CommPlusConnection(SessionCore):
         self._last_response_function: Optional[int] = None
         self.host = host
         self.port = port
+        self._renewal_peer = (host, port)
 
         self._iso_conn = ISOTCPConnection(
             host=host,
@@ -450,6 +441,7 @@ class S7CommPlusConnection(SessionCore):
         # V2+ IntegrityId tracking
         self._integrity_id_read: int = 0
         self._integrity_id_write: int = 0
+        self._activation_key_qualifier: int = 0
         self._with_integrity_id: bool = False
 
         # TLS OMS exporter secret (for legitimation key derivation)
@@ -561,11 +553,6 @@ class S7CommPlusConnection(SessionCore):
         return _write_delete_qualifier_version(self._v1_session_key_family, self._protocol_version, self.object_qualifier_version)
 
     @property
-    def alarm_texts_and_domain_filter(self) -> bool:
-        """Whether an alarm subscription may send the domain filter and texts; see ``_alarm_texts_and_domain_filter``."""
-        return _alarm_texts_and_domain_filter(self._v1_session_key_family)
-
-    @property
     def oms_secret(self) -> Optional[bytes]:
         """OMS exporter secret from TLS session (for legitimation)."""
         return self._oms_secret
@@ -615,7 +602,7 @@ class S7CommPlusConnection(SessionCore):
 
         The connection sequence:
         1. COTP connection (same as legacy S7comm)
-        2. InitSSL handshake
+        2. InitSSL handshake (only with use_tls=True)
         3. TLS activation (if use_tls=True, required for V2)
         4. CreateObject to establish S7CommPlus session
         5. Session setup (echo ServerSessionVersion)
@@ -636,10 +623,11 @@ class S7CommPlusConnection(SessionCore):
                 ``use_tls=True``.
             legacy_session_key_refresh_interval: Seconds between legacy
                 SessionKey renewals. Defaults to 25 minutes; pass ``None`` to
-                disable automatic renewal. Only an S7-1200 (key family 01)
-                renews; an S7-1500 or PLCSIM session without TLS refuses the
-                renewal, so none is sent and the PLC ends the session when
-                the key expires (after one hour on a CPU 1517-3).
+                disable automatic renewal. S7-1200 (key family 01) and S7-1500
+                (key family 00) sessions without TLS renew; PLCSIM refuses the
+                renewal, so none is sent and the PLC ends the session when the
+                key expires. An S7-1500 that refuses a renewal is not renewed
+                again in this process.
             request_timeout: Seconds to wait for the reply to each request
                 after step 4 (and for each further part of a multi-part
                 reply), or ``None`` to use ``timeout``. A reply that does not
@@ -676,11 +664,14 @@ class S7CommPlusConnection(SessionCore):
             # Step 1: COTP connection (same TSAP for all S7CommPlus versions)
             self._iso_conn.connect(timeout)
 
-            # Step 2: InitSSL handshake (required before CreateObject)
-            self._init_ssl()
-
-            # Step 3: TLS activation (between InitSSL and CreateObject)
+            # Steps 2 and 3: InitSSL, then TLS, before CreateObject. InitSSL announces a client that is about to start TLS, so it is sent only
+            # when TLS follows. A CPU 1511-1 PN FW V2.9.9 ends a session that sent InitSSL
+            # without TLS ("System initiated session termination" in its diagnostics
+            # buffer, #34) but serves the same session when InitSSL is left out. WinCC
+            # Advanced Runtime V15.1, which predates TLS, never sends it to a CPU 1511F-1
+            # PN FW V2.9.7 (its capture on #34). A CPU 1211C FW V4.5.2 works either way.
             if use_tls:
+                self._init_ssl()
                 self._activate_tls(tls_cert=tls_cert, tls_key=tls_key, tls_ca=tls_ca)
 
             # Step 4: CreateObject (S7CommPlus session setup)
@@ -694,6 +685,11 @@ class S7CommPlusConnection(SessionCore):
             self._session_key_fingerprint_override = _resolve_session_key_fingerprint(
                 self._public_key_fingerprint, self._session_key_fingerprint_override
             )
+            if self._session_key_fingerprint_override is None:
+                unadvertised_family = self._unadvertised_key_family()
+                if unadvertised_family is not None:
+                    # The client probes the family's bundled keys on fresh sessions.
+                    raise FamilyOnlyFingerprintError(unadvertised_family)
 
             # After CreateObject (V1), data PDUs over TLS use ProtocolVersion V2 (matches C# driver)
             if self._tls_active:
@@ -748,7 +744,7 @@ class S7CommPlusConnection(SessionCore):
                     self._post_auth_legitimation(password=self._connect_password)
                 else:
                     logger.info("No PLC password supplied; skipping post-auth legitimation")
-                self._skip_integrity_ids_after_legitimation()
+                self._skip_integrity_ids_after_legitimation(legitimated=bool(self._connect_password))
 
             # Only a session that completed setup answers attribute reads; the
             # V1-initial band falls back to legacy PUT/GET and never gets here.
@@ -980,6 +976,7 @@ class S7CommPlusConnection(SessionCore):
         except Exception as exc:
             failure = S7ConnectionError(f"Legacy SessionKey renewal failed: {exc}")
             logger.error("%s", failure)
+            self._renewal_refused()
             self._session_key_refresh_error = failure
             self._stop_session_key_refresh()
             self._session_ready = False
@@ -1119,6 +1116,8 @@ class S7CommPlusConnection(SessionCore):
                     frame = self._recv_s7_data(left, idle_ok=True)
                 else:
                     frame = None
+                if frame is not None and self._skippable_system_event(frame):
+                    frame = None
                 if frame is not None:
                     data = self._verified_incoming_data(frame)
                     if not data or data[0] != Opcode.NOTIFICATION:
@@ -1174,11 +1173,10 @@ class S7CommPlusConnection(SessionCore):
     def _init_ssl(self) -> None:
         """Send InitSSL request to prepare the connection.
 
-        This is the first S7CommPlus message sent after COTP connect.
-        The PLC responds with an InitSSL response. For PLCs that support
-        TLS, the caller should then activate TLS before sending CreateObject.
-        For V1 PLCs without TLS, the response may indicate that TLS is
-        not supported, but the connection can continue without it.
+        This is the first S7CommPlus message sent after COTP connect when
+        TLS follows; the caller then activates TLS before sending
+        CreateObject. A session without TLS does not send it: a CPU 1511-1 PN
+        FW V2.9.9 ends a session that sent InitSSL without starting TLS (#34).
 
         Reference: thomas-v2/S7CommPlusDriver InitSslRequest
         """

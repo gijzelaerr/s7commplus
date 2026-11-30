@@ -291,6 +291,20 @@ def test_parse_alarm_notification() -> None:
     assert notification.alarms[0].texts[1033].alarm_text == "Alert"
 
 
+def test_parse_alarm_notification_in_a_v3_frame() -> None:
+    """A V1 SessionKey session sends V3 frames: the HMAC comes before the notification (CPU 1512SP F-1 PN FW V2.6)."""
+    v2 = _notification_frame()
+    body = v2[4:-4]
+    v3_body = bytes([32]) + bytes(range(32)) + body
+    frame = (
+        struct.pack(">BBH", 0x72, ProtocolVersion.V3, len(v3_body)) + v3_body + struct.pack(">BBH", 0x72, ProtocolVersion.V3, 0)
+    )
+    notification = parse_alarm_notification(frame)
+    assert notification.subscription_id == 0x11223344
+    assert notification.sequence_number == 12
+    assert notification.alarms[0].texts[1033].alarm_text == "Alert"
+
+
 def test_parse_alarm_notification_without_texts() -> None:
     """A subscription without SendTexts (#173) may get alarms with no text attribute."""
     notification = parse_alarm_notification(_notification_frame(with_texts=False))
@@ -323,7 +337,7 @@ def test_sync_alarm_client_apis() -> None:
     client.delete_alarm_subscription(0x55667788)
     delete_call = connection.send_request.call_args_list[-1]
     assert delete_call.args[0] == FunctionCode.DELETE_OBJECT
-    assert delete_call.args[1].startswith(struct.pack(">I", 0x1235))
+    assert delete_call.args[1].startswith(struct.pack(">I", 0x55667788))
 
 
 @pytest.mark.asyncio
@@ -429,3 +443,35 @@ def test_sync_alarm_methods_require_connection(method: str, args: tuple[object, 
     client = S7CommPlusClient()
     with pytest.raises(RuntimeError, match="Not connected"):
         getattr(client, method)(*args)
+
+
+def _server_session_version(paom: str) -> bytes:
+    """A ServerSessionVersion value carrying only the device string, as a TLS session reports it."""
+    from s7commplus.protocol import ObjectId
+
+    text = paom.encode("utf-8")
+    value = bytes([0x00, DataType.STRUCT]) + struct.pack(">I", ObjectId.SERVER_SESSION_VERSION)
+    value += encode_uint32_vlq(Ids.SESSION_VERSION_SYSTEM_PAOM_STRING)
+    return value + bytes([0x00, DataType.WSTRING]) + encode_uint32_vlq(len(text)) + text
+
+
+@pytest.mark.parametrize(
+    ("paom", "sends_texts"),
+    [
+        ("1;6ES7 211-1AE40-0XB0 ;V4.7", False),  # CPU 1211C over TLS, trailing space as the PLC sends it
+        ("1;6ES7 214-1AG40-0XB0 ;V4.5", False),  # CPU 1214C
+        ("1;6ES7 511-1AK01-0AB0;V2.9", True),  # CPU 1511-1 PN
+        ("1;6ES7 512-1SM03-0AB0;V4.1", True),  # CPU 1512SP F-1 PN
+        ("1;6ES7 217-1AG90-0XB0 ;V4.9", False),  # an S7-1200-shaped order number the device table lacks
+        ("1;6AG1 214-1AG40-2XB0 ;V4.5", False),  # SIPLUS CPU 1214C
+        ("1;6ES7 SIM-01200-VPLC;V4.7", True),  # PLCSIM S7-1200: reference layout, not verified
+    ],
+)
+def test_alarm_subscription_layout_by_order_number_on_tls(paom: str, sends_texts: bool) -> None:
+    """A TLS session keeps the default key family (S7-1500), so the S7-1200 is recognised by its order number."""
+    from s7commplus.async_connection import S7CommPlusAsyncConnection
+    from s7commplus.connection import S7CommPlusConnection
+
+    for conn in (S7CommPlusConnection("127.0.0.1"), S7CommPlusAsyncConnection()):
+        conn._server_session_version = _server_session_version(paom)
+        assert conn.alarm_texts_and_domain_filter is sends_texts

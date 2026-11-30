@@ -15,6 +15,7 @@ class TestDeviceName:
         assert device_name("6ES7 212-1AE40-0XB0") == "CPU 1212C DC/DC/DC"  # issue #10
         assert device_name("6ES7 515-2AM00-0AB0") == "CPU 1515-2 PN"  # issue #34 family
         assert device_name("6ES7 841-0CC05-0YA5") == "CPU 841 (PLCSIM)"
+        assert device_name("6ES7 512-1SM03-0AB0") == "CPU 1512SP F-1 PN"  # FW V4.1, reported by a live PLC
 
     def test_accepts_a_full_paom_string(self) -> None:
         # The middle field of a ServerSessionVersion PAOM string resolves.
@@ -46,6 +47,7 @@ class TestDeviceFamily:
             ("6ES7 511-1AK00-0AB0", "s7-1500"),
             ("6ES7 515-2AM00-0AB0", "s7-1500"),
             ("6ES7 512-1DK01-0AB0", "s7-1500-sp"),
+            ("6ES7 512-1SM03-0AB0", "s7-1500-sp"),
             ("6ES7 672-7AC00-0YA0", "s7-1500-sp"),
             ("6ES7 841-0CC05-0YA5", "plcsim"),
             ("6ES7 SIM-01500-VPLC", "plcsim"),
@@ -85,3 +87,32 @@ class TestErrorSourceConstants:
 
         values = [int(member) for member in ErrorSource]
         assert len(values) == len(set(values))
+
+
+def test_parse_device_string() -> None:
+    from s7commplus.devices import parse_device_string
+
+    info = parse_device_string("1;6ES7 215-1AG40-0XB0 ;V4.2")
+    assert info is not None
+    assert (info.order_number, info.firmware, info.family) == ("6ES7 215-1AG40-0XB0", "V4.2", "s7-1200")
+    assert info.name == "CPU 1215C DC/DC/DC"
+    unknown = parse_device_string("1;6ES7 999-9XX99-9XX9;V9.9")
+    assert unknown is not None and unknown.name is None and unknown.family is None
+    assert parse_device_string("garbage") is None
+    assert parse_device_string("1;;V1.0") is None
+
+
+def test_session_device_info_and_key() -> None:
+    from s7commplus.async_connection import S7CommPlusAsyncConnection
+    from s7commplus.connection import S7CommPlusConnection
+
+    device = b"1;6ES7 512-1SK01-0AB0;V1.8"
+    version = bytes.fromhex("170000013a823f0015") + bytes([len(device)]) + device + b"\x00"
+    for connection in (S7CommPlusConnection("plc"), S7CommPlusAsyncConnection()):
+        assert connection.device_info is None and connection.session_key_fingerprint is None
+        connection._server_session_version = version
+        assert connection.device_info is not None
+        assert connection.device_info.order_number == "6ES7 512-1SK01-0AB0"
+        connection._session_key = bytes(24)
+        connection._session_key_fingerprint_override = "00:181B7B0847D11694"
+        assert connection.session_key_fingerprint == "00:181B7B0847D11694"

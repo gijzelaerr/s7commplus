@@ -1077,8 +1077,9 @@ class OperatingStateRequest(IntEnum):
     """Values written to CPUexecUnit.OperatingStateREQ (attribute 0x877).
 
     The attribute is a DINT. Source: TIA Portal captures of operating-state
-    requests. ``STOP`` and ``RUN`` are confirmed on a CPU 1512C-1 PN, firmware
-    V2.9; the other values are unverified — see #8.
+    requests. ``STOP`` and ``RUN`` are confirmed on five CPUs (S7-1200 FW V4.7,
+    S7-1500 FW V2.6 to V4.1, with and without TLS); the other values are
+    unverified — see #8.
     """
 
     STOP = 1

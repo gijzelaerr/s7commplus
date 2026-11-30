@@ -144,3 +144,15 @@ def _async_connect(session: str) -> dict[str, Any]:
 @pytest.mark.parametrize("session", list(SESSIONS))
 def test_both_clients_connect_in_the_same_order(session: str) -> None:
     assert _sync_connect(session) == _async_connect(session)
+
+
+@pytest.mark.parametrize("session", list(SESSIONS))
+def test_init_ssl_is_sent_only_before_tls(session: str) -> None:
+    # A CPU 1511-1 PN FW V2.9.9 ends a session that sent InitSSL without starting TLS (#34).
+    use_tls = SESSIONS[session][0]
+    for outcome in (_sync_connect(session), _async_connect(session)):
+        steps = outcome["steps"]
+        if use_tls:
+            assert steps.index("_init_ssl") == steps.index("_activate_tls") - 1
+        else:
+            assert "_init_ssl" not in steps

@@ -58,9 +58,9 @@ delivered it:
 If creating a subscription after the first fails, ``create_subscriptions``
 raises :class:`~s7commplus.error.S7SubscriptionError` from that failure; its
 ``created`` lists the subscriptions already created, which stay active.
-``delete_subscription`` and ``delete_alarm_subscription`` delete the session's
-whole subscription container, so either removes every data and alarm
-subscription of the session, not only the one named.
+``delete_subscription`` and ``delete_alarm_subscription`` delete only the
+subscription named; the session's other data and alarm subscriptions keep
+delivering, and new ones can be created on the same session.
 
 The synchronous client also provides ``iter_subscription_notifications`` and
 callbacks. The async client provides an async iterator and a queue-like view:
@@ -102,10 +102,6 @@ notification arrives or its timeout runs out (see :doc:`connections`).
    for old_id, new_id in result.restored.items():
        print(f"{old_id:#x} is now {new_id:#x}")
 
-The PLC's DeleteObject operation targets the session subscription container.
-Deleting one data or alarm subscription therefore clears every subscription
-created by that client; recreate the others if they are still needed.
-
 Active alarms
 -------------
 
@@ -136,11 +132,13 @@ Alarm notifications
    finally:
        client.delete_alarm_subscription(subscription_id)
 
-On an S7-1200 without TLS (key family 01), call ``create_alarm_subscription()``
-without ``language_ids`` and ``domains``. A CPU 1214C FW V4.2 refuses the
-subscription when it carries the domain filter or the text attributes, so the
-client leaves them out there and raises ``ValueError`` if either is given
-(#173). Alarm texts are not requested on that PLC.
+On an S7-1200, with or without TLS, call ``create_alarm_subscription()``
+without ``language_ids`` and ``domains``. A CPU 1214C FW V4.2 without TLS
+(#173) and a CPU 1211C FW V4.7 over TLS refuse the subscription when it carries
+the domain filter or the text attributes, so the client leaves them out there
+and raises ``ValueError`` if either is given. The client recognises the
+S7-1200 by its key family or, over TLS, by the order number the PLC reports.
+Alarm texts are not requested on that PLC.
 
 Both alarm receivers take a per-call ``timeout`` in seconds; without one they
 wait for the ``notification_timeout`` passed to ``connect()``, else the request

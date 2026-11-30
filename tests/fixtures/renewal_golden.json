@@ -239,12 +239,12 @@
    "scheduled": false
   }
  },
- "schedule-s7_1500_refuses": {
+ "schedule-s7_1500": {
   "async": {
-   "scheduled": false
+   "scheduled": true
   },
   "sync": {
-   "scheduled": false
+   "scheduled": true
   }
  },
  "schedule-scheduled": {

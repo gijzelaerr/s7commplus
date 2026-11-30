@@ -582,6 +582,7 @@ class TestLegitimationResponseCheck:
             int(ServiceResult.SERVICE_SESSION_DELEGITIMATED),  # 22
             int(ServiceResult.SERVICE_SESSION_DELEGITIMATED_LEGACY) & 0xFFFFFFFFFFFFFFFF,  # -118
             0x8318890001B30016,  # a composite whose low word is 22, as on the V1 path
+            0x80008318FFFFFF9C,  # ACCESS_DENIED from SECU: a wrong access-level password, CPU 1211C FW V4.7
         ],
     )
     def test_delegitimated_code_raises_authentication_error(self, return_value: int) -> None:
@@ -598,6 +599,21 @@ class TestLegitimationResponseCheck:
         refused = encode_uint64_vlq(0x8318890001B3FFFE) + bytes(4)  # code -2, not a password answer
         with pytest.raises(S7ConnectionError, match="rejected") as info:
             _check_legitimation_response(refused, FunctionCode.SET_VARIABLE)
+        assert not isinstance(info.value, S7AuthenticationError)
+
+    @pytest.mark.parametrize(
+        "return_value",
+        [
+            0x80008218FFFFFF9C,  # the security subsystem, but generic APPLICATION_ERROR
+            0x80008317FFFFFF9C,  # generic ACCESS_DENIED, but from SPS7 rather than SECU
+        ],
+    )
+    def test_access_denied_needs_the_security_subsystem(self, return_value: int) -> None:
+        from s7commplus.connection import _check_legitimation_response
+        from s7commplus.error import S7AuthenticationError
+
+        with pytest.raises(S7ConnectionError, match="rejected") as info:
+            _check_legitimation_response(encode_uint64_vlq(return_value) + bytes(4), FunctionCode.SET_VARIABLE)
         assert not isinstance(info.value, S7AuthenticationError)
 
     def test_generic_error_frame_is_not_read_as_a_password_answer(self) -> None:
@@ -1557,6 +1573,54 @@ class TestCreateSessionRequest:
             "CreateObject response has no session ObjectId; the PLC returned SERVICE_NO_TLS (-519) (0x800000000000FDF9)"
         )
 
+    # A CPU 1511-1 PN FW V2.9 whose connection resources are used up: it sends the session
+    # and container ObjectIds but no ServerSessionVersion, and this ReturnValue.
+    TOO_MANY = 0xE022980001C9FF8F
+    TOO_MANY_MESSAGE = (
+        r"The PLC refused the session: it returned SERVICE_TOO_MANY_SESSIONS \(-113\).*\(0xE022980001C9FF8F\)\. "
+        r"It has no free connection resources"
+    )
+
+    @staticmethod
+    def _refusal_with_ids(return_value: int) -> bytes:
+        """A CreateObject reply with ``return_value``, two ObjectIds and no attributes, as on the 1511-1 PN."""
+        body = bytes.fromhex("32000004ca0000000136") + encode_uint64_vlq(return_value) + b"\x02"
+        body += encode_uint32_vlq(0x70000C92) + encode_uint32_vlq(0x70000C93) + bytes(4)
+        return encode_header(ProtocolVersion.V1, len(body)) + body + struct.pack(">BBH", 0x72, ProtocolVersion.V1, 0x0000)
+
+    def test_sync_names_the_too_many_sessions_refusal(self) -> None:
+        conn = S7CommPlusConnection("127.0.0.1")
+        conn._send_s7_data = MagicMock()
+        conn._recv_s7_data = MagicMock(return_value=self._refusal_with_ids(self.TOO_MANY))
+        with pytest.raises(S7ConnectionError, match=self.TOO_MANY_MESSAGE):
+            conn._create_session()
+
+    @pytest.mark.asyncio
+    async def test_async_names_the_too_many_sessions_refusal(self) -> None:
+        client = S7CommPlusAsyncClient()
+        client._connection._send_cotp_dt = AsyncMock()
+        client._connection._recv_cotp_dt = AsyncMock(return_value=self._refusal_with_ids(self.TOO_MANY))
+        with pytest.raises(S7ConnectionError, match=self.TOO_MANY_MESSAGE):
+            await client._connection._create_session()
+
+    def test_other_refusals_with_object_ids_are_named_without_the_hint(self) -> None:
+        conn = S7CommPlusConnection("127.0.0.1")
+        conn._send_s7_data = MagicMock()
+        refused = (1 << 63) | (ServiceResult.SERVICE_NO_TLS & 0xFFFF)
+        conn._recv_s7_data = MagicMock(return_value=self._refusal_with_ids(refused))
+        with pytest.raises(S7ConnectionError) as exc_info:
+            conn._create_session()
+        assert str(exc_info.value) == ("The PLC refused the session: it returned SERVICE_NO_TLS (-519) (0x800000000000FDF9)")
+
+    def test_a_non_failed_return_value_without_session_version_is_not_a_refusal(self) -> None:
+        # SESSION_PRE_LEGITIMIZED (17), as a 1511-1 PN sends on a usable TLS session, is not a failure:
+        # session setup goes on and reports the missing ServerSessionVersion itself.
+        conn = S7CommPlusConnection("127.0.0.1")
+        conn._send_s7_data = MagicMock()
+        conn._recv_s7_data = MagicMock(return_value=self._refusal_with_ids(0x4000800000000011))
+        conn._create_session()
+        assert conn._server_session_version is None
+
     @pytest.mark.asyncio
     async def test_async_detects_session_key_attributes(self) -> None:
         server = S7CommPlusServer(
@@ -1939,24 +2003,56 @@ class TestLegacySessionKeyRefresh:
         with pytest.raises(ValueError, match="must be positive"):
             conn.connect(legacy_session_key_refresh_interval=0)
 
-    @pytest.mark.parametrize("family_name", ["S7_1500", "PLCSIM"])
-    def test_family_that_refuses_renewal_does_not_schedule_it(self, family_name: str) -> None:
+    def test_plcsim_does_not_schedule_a_renewal(self) -> None:
         from s7commplus.v1_session_key.keys import KeyFamily
 
         conn = self._authenticated_connection()
-        conn._v1_session_key_family = KeyFamily[family_name]
+        conn._v1_session_key_family = KeyFamily.PLCSIM
         conn._session_key_refresh_interval = 0.01
         conn._schedule_session_key_refresh()
-        # An S7-1500 answers the renewal SecurityKey write with a fatal
-        # SystemEvent (#184) and PLCSIM resets the connection, so the session
-        # must not schedule one.
+        # PLCSIM resets the connection on a renewal, so none is scheduled.
         assert conn._session_key_refresh_timer is None
 
-    def test_only_the_s7_1200_family_renews(self) -> None:
+    def test_the_s7_1200_and_s7_1500_families_renew(self) -> None:
         from s7commplus.connection import _renews_session_key
         from s7commplus.v1_session_key.keys import KeyFamily
 
-        assert {family for family in KeyFamily if _renews_session_key(family)} == {KeyFamily.S7_1200}
+        assert {family for family in KeyFamily if _renews_session_key(family)} == {KeyFamily.S7_1200, KeyFamily.S7_1500}
+
+    def test_an_s7_1500_that_refused_a_renewal_gets_none_on_its_next_session(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import s7commplus._session_core as core
+
+        monkeypatch.setattr(core, "_REFUSED_RENEWALS", set())
+        conn = self._authenticated_connection()  # key family 00
+        conn._iso_conn.disconnect = MagicMock()
+        conn._renew_session_key_locked = MagicMock(side_effect=S7ConnectionError("fatal SystemEvent"))
+        conn._session_key_refresh_callback(conn._session_key_refresh_generation)
+        assert not conn.connected
+        assert core._REFUSED_RENEWALS == {("127.0.0.1", 102)}
+
+        again = self._authenticated_connection()
+        again._session_key_refresh_interval = 0.01
+        again._schedule_session_key_refresh()
+        assert again._session_key_refresh_timer is None
+
+        other = S7CommPlusConnection("127.0.0.2")  # another PLC still renews
+        other._connected, other._session_key = True, b"o" * 24
+        other._session_key_refresh_interval = 3600.0
+        other._schedule_session_key_refresh()
+        assert other._session_key_refresh_timer is not None
+        other._stop_session_key_refresh()
+
+    def test_a_failed_s7_1200_renewal_is_not_remembered(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import s7commplus._session_core as core
+        from s7commplus.v1_session_key.keys import KeyFamily
+
+        monkeypatch.setattr(core, "_REFUSED_RENEWALS", set())
+        conn = self._authenticated_connection()
+        conn._v1_session_key_family = KeyFamily.S7_1200
+        conn._iso_conn.disconnect = MagicMock()
+        conn._renew_session_key_locked = MagicMock(side_effect=S7ConnectionError("timed out"))
+        conn._session_key_refresh_callback(conn._session_key_refresh_generation)
+        assert core._REFUSED_RENEWALS == set()
 
 
 class TestSessionKeyDescriptors:
@@ -2301,10 +2397,18 @@ class TestCreateObjectStatusLogging:
 
     def test_plain_connection_does_not_recommend_tls(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.WARNING, logger="s7commplus.connection"):
-            _log_create_object_return_value(0x4000800000000011, tls_active=False)
+            _log_create_object_return_value(0xA201BB002C3FFF88, tls_active=False)
 
         assert "continuing to parse the returned session data" in caplog.text
         assert "TLS" not in caplog.text
+
+    def test_a_status_is_not_a_warning(self, caplog: pytest.LogCaptureFixture) -> None:
+        # SESSION_PRE_LEGITIMIZED (17), sent by a CPU 1512SP F-1 PN FW V1.8.4 and V2.6
+        with caplog.at_level(logging.INFO, logger="s7commplus.connection"):
+            _log_create_object_return_value(0x4000800000000011, tls_active=False)
+
+        assert [record.levelno for record in caplog.records] == [logging.INFO]
+        assert "SESSION_PRE_LEGITIMIZED" in caplog.text
 
     def test_success_is_silent(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.DEBUG, logger="s7commplus.connection"):

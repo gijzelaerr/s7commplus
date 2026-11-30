@@ -91,7 +91,8 @@ determine it. The following combinations have been reported on real hardware:
      - V2.5
      - V1, legacy SessionKey
      - Validated read-only (browse and symbolic reads on optimized blocks, polled for ten days). The SessionKey
-       renewal is refused and the connection is lost (#184)
+       renewal was refused and the connection lost (#184), before #248 fixed the write IntegrityId it shares
+       with the 1512SP F-1 PN below; renewal on this CPU is untested since
    * - S7-1515-2 PN
      - V2.9
      - V1, legacy SessionKey
@@ -114,6 +115,24 @@ determine it. The following combinations have been reported on real hardware:
      - V2.9.7, V2.9.8
      - TLS
      - Working
+   * - S7-1200 CPU 1211C DC/DC/DC (6ES7 211-1AE40-0XB0)
+     - V4.7.4
+     - TLS; access-level password, or a user login (``authenticate(password, username)``)
+     - Validated (sync and async: browse, reads and writes of every elementary type, batches of 50)
+   * - S7-1500F CPU 1512SP F-1 PN (6ES7 512-1SK01-0AB0)
+     - V2.6.1
+     - V1, legacy SessionKey (key family 00)
+     - Validated (sync and async: browse, reads and writes of every elementary type, subscriptions and alarm
+       subscriptions, since #248). SessionKey renewal works: 65 minutes with 34 renewals over a sync session at
+       the default 25-minute interval and an async one at 2 minutes, reads and writes going on throughout
+   * - S7-1500 CPU 1511-1 PN (6ES7 511-1AK01-0AB0)
+     - V2.9.9
+     - TLS
+     - Validated (sync and async: browse, reads and writes of every elementary type, batches of 50)
+   * - S7-1500F CPU 1512SP F-1 PN (6ES7 512-1SM03-0AB0)
+     - V4.1.6
+     - TLS, user login (``authenticate(password, username)``)
+     - Validated (sync and async: browse, reads and writes of every elementary type, batches of 50)
 
 Firmware not listed here has not been validated. "V1" in this documentation
 refers to the S7CommPlus protocol-version byte negotiated by the session, not
