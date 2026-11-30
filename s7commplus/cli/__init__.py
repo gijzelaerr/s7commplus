@@ -1,8 +1,9 @@
 """Command-line interface for s7commplus.
 
 A thin, dependency-free wrapper around :class:`~s7commplus.Client` for the
-common field tasks: browse the symbol tree, read and write named tags, read and
-write raw DB bytes, and read the CPU state.
+common field tasks: show what the PLC reports about itself, browse the symbol
+tree, read and write named tags, read and write raw DB bytes, and read the CPU
+state.
 
 The PLC password is never logged or echoed. Give it through the
 ``S7COMMPLUS_PASSWORD`` environment variable or type it at the prompt that
@@ -41,7 +42,7 @@ import sys
 from typing import Optional, Protocol, Sequence
 
 from ..error import S7Error
-from . import browse, db_read, db_write, read, state, write
+from . import browse, db_read, db_write, info, read, state, write
 from ._common import (
     EPILOG,
     EXIT_FAILED,
@@ -67,7 +68,7 @@ class Command(Protocol):
 
 
 #: The command modules, in the order ``--help`` lists them.
-COMMANDS: tuple[Command, ...] = (browse, read, write, db_read, db_write, state)
+COMMANDS: tuple[Command, ...] = (info, browse, read, write, db_read, db_write, state)
 
 
 def build_parser() -> argparse.ArgumentParser:

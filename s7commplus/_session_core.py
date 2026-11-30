@@ -47,6 +47,7 @@ from ._handshake import (
     _session_setup_accepted,
 )
 from .codec import SERVER_SESSION_ROLE_SECURED_BIT, decode_header, encode_header, parse_create_object_attributes
+from .devices import DeviceInfo, parse_device_string
 from .error import S7AuthenticationError, S7ConnectionError, S7IntegrityError, S7ProtocolError
 from .legitimation import (
     build_legacy_response,
@@ -805,6 +806,25 @@ class SessionCore:
             return None
         blob, session_key, self._v1_session_key_public_key, self._v1_session_key_family = result
         return blob, session_key
+
+    @property
+    def device_info(self) -> Optional[DeviceInfo]:
+        """Order number, firmware and module name from the ServerSessionVersion, or ``None``."""
+        if self._server_session_version is None:
+            return None
+        device = extract_session_version_string(self._server_session_version)
+        return None if device is None else parse_device_string(device)
+
+    @property
+    def session_key_fingerprint(self) -> Optional[str]:
+        """The public key of the V1 SessionKey in use (``family:key id``), or ``None`` without one.
+
+        A PLC that advertises no key, such as an S7-1500 on FW V1.8, still reports the
+        bundled key the client found it accepts.
+        """
+        if self._session_key is None or self._tls_active:
+            return None
+        return self._session_key_fingerprint_override or self._public_key_fingerprint
 
     def _unadvertised_key_family(self) -> Optional[int]:
         """The key family to probe when the PLC sends a session challenge but no key id.

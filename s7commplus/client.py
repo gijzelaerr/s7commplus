@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from typing import Any, Concatenate, Literal, Optional, ParamSpec, TypeAlias, TypeVar
 
+from .devices import DeviceInfo
 from .error import (
     S7ConnectionError,
     S7NotConnectedError,
@@ -819,6 +820,24 @@ class S7CommPlusClient(_ClientMethods):
         if self._connection is None:
             return None
         return self._connection.session_oms_version
+
+    @property
+    def device_info(self) -> Optional[DeviceInfo]:
+        """Order number, firmware and module name the PLC reported, or ``None``.
+
+        Read from the device string of the ServerSessionVersion the PLC sends at
+        connect, e.g. ``1;6ES7 512-1SK01-0AB0;V1.8``; no extra request is made.
+        """
+        if self._connection is None:
+            return None
+        return self._connection.device_info
+
+    @property
+    def session_key_fingerprint(self) -> Optional[str]:
+        """Public key of the V1 SessionKey in use, ``family:key id``; ``None`` on TLS or without one."""
+        if self._connection is None:
+            return None
+        return self._connection.session_key_fingerprint
 
     def connect(
         self,

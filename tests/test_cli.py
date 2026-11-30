@@ -21,7 +21,8 @@ from typing import Any
 import pytest
 
 from s7commplus.catalog import SymbolCatalog, SymbolicTag, TagResult
-from s7commplus.cli import COMMANDS, browse, build_parser, db_read, db_write, main, read, state, write
+from s7commplus.cli import COMMANDS, browse, build_parser, db_read, db_write, info, main, read, state, write
+from s7commplus.devices import parse_device_string
 from s7commplus.cli._common import add_command, json_safe, parse_hex
 from s7commplus.client import S7CommPlusClient
 from s7commplus.protocol import ProtocolVersion
@@ -87,6 +88,13 @@ class _FakeClient:
 
     def peer_certificate_fingerprint(self) -> bytes:
         return bytes.fromhex("ab" * 32)
+
+    device_info = parse_device_string("1;6ES7 512-1SK01-0AB0;V1.8")
+    protocol_version = 1
+    tls_active = False
+    session_key_fingerprint = "00:181B7B0847D11694"
+    protection_level = 1
+    session_oms_version = (192, 2)
 
 
 @pytest.fixture()
@@ -159,6 +167,7 @@ _COMMAND_ARGV: list[tuple[Any, list[str]]] = [
     (db_read, ["db-read", "1", "0", "4"]),
     (db_write, ["db-write", "1", "0", "--hex", "00"]),
     (state, ["state"]),
+    (info, ["info"]),
 ]
 
 
@@ -242,7 +251,7 @@ def test_parser_defaults() -> None:
 
 
 def test_commands_lists_the_command_modules_in_help_order() -> None:
-    assert COMMANDS == (browse, read, write, db_read, db_write, state)
+    assert COMMANDS == (info, browse, read, write, db_read, db_write, state)
 
 
 @pytest.mark.parametrize(("module", "argv"), _COMMAND_ARGV)
@@ -790,3 +799,33 @@ def test_cli_connection_error_exits_nonzero(capsys: pytest.CaptureFixture[str]) 
     port = get_free_tcp_port()  # nothing listens here
     assert main(["db-read", "--host", "127.0.0.1", "--port", str(port), "1", "0", "4"]) == 1
     assert "error:" in capsys.readouterr().err
+
+
+def test_cli_info(fake_client: _FakeClient, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["info", "--host", "plc"]) == 0
+    out = capsys.readouterr().out
+    assert "Module:              CPU 1512SP F-1 PN" in out
+    assert "Article number:      6ES7 512-1SK01-0AB0" in out
+    assert "Firmware:            V1.8" in out
+    assert "CPU state:           RUN" in out
+    assert "SessionKey:          00:181B7B0847D11694" in out
+    assert "Protection level:    FULL_ACCESS (1)" in out
+    assert "TLS:                 no" in out
+
+
+def test_cli_info_json(fake_client: _FakeClient, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["info", "--host", "plc", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["order_number"] == "6ES7 512-1SK01-0AB0"
+    assert data["firmware"] == "V1.8"
+    assert data["family"] == "s7-1500-sp"
+    assert data["tls_certificate_sha256"] == "ab" * 32
+    assert data["oms_session_version"] == 192 and data["project_oms_version"] == 2
+
+
+def test_cli_info_against_the_emulator(emulator: tuple[S7CommPlusServer, int], capsys: pytest.CaptureFixture[str]) -> None:
+    _, port = emulator
+    assert main(["info", "--host", "127.0.0.1", "--port", str(port), "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["cpu_state"] in ("RUN", "STOP", "UNKNOWN")
+    assert data["tls"] is False and data["session_key"] is None

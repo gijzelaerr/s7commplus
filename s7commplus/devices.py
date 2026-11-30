@@ -15,6 +15,7 @@ reported as ``1;6ES7 512-1SM03-0AB0;V4.1``.
 from __future__ import annotations
 
 import re
+from typing import NamedTuple
 
 
 # Order number -> module name. Covers S7-1200 and S7-1500 controllers,
@@ -129,6 +130,38 @@ DEVICE_NAMES: dict[str, str] = {
     "6ES7 SIM-01500-VPLC": "CPU-1500 Simulation",
     "6ES7 SIM-ET200-VPLC": "CPU-ET200SP Simulation",
 }
+
+
+class DeviceInfo(NamedTuple):
+    """What a PLC's ServerSessionVersion says about it.
+
+    Attributes:
+        device_string: The PAOM string as sent, e.g. ``1;6ES7 512-1SK01-0AB0;V1.8``.
+        order_number: The article number, e.g. ``6ES7 512-1SK01-0AB0``.
+        firmware: The firmware version as sent, e.g. ``V1.8``.
+        name: The module name from the device table, or ``None`` when unknown.
+        family: ``device_family()`` of the order number, or ``None``.
+    """
+
+    device_string: str
+    order_number: str
+    firmware: str
+    name: str | None
+    family: str | None
+
+
+def parse_device_string(device_string: str) -> DeviceInfo | None:
+    """Split a PAOM device string into order number and firmware.
+
+    The string is ``<series>;<order number>;<firmware>``, sometimes with
+    padding around the fields, as in ``1;6ES7 215-1AG40-0XB0 ;V4.2``. Returns
+    ``None`` when it does not have three fields.
+    """
+    fields = [field.strip() for field in device_string.split(";")]
+    if len(fields) < 3 or not fields[1]:
+        return None
+    order_number, firmware = fields[1], fields[-1]
+    return DeviceInfo(device_string, order_number, firmware, device_name(order_number), device_family(order_number))
 
 
 def device_name(order_number: str) -> str | None:

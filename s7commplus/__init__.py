@@ -29,7 +29,7 @@ from .catalog import ArrayDimension, SymbolCatalog, SymbolicTag, TagResult
 from .client import DBWriteItem, OperatingStateChange, ProgramObject, SymbolicReadItem
 from .client import S7CommPlusClient as Client
 from .connection import S7CommPlusConnection
-from .devices import DEVICE_NAMES, device_family, device_name
+from .devices import DEVICE_NAMES, DeviceInfo, device_family, device_name, parse_device_string
 from .error import (
     S7AuthenticationError,
     S7CertificateError,
@@ -113,6 +113,8 @@ __all__ = [
     "describe_attribute",
     "device_family",
     "device_name",
+    "parse_device_string",
+    "DeviceInfo",
     "find_and_decompress",
     "find_preset_stream",
     "iter_preset_headers",
