@@ -40,6 +40,15 @@ with Client() as client:
     client.write_value("Data_block_1.recipe", {"speed": 120, "name": "batch 7"})
 ```
 
+The comments written in TIA Portal can be read by the same names
+(experimental):
+
+```python
+comments = client.get_comments()
+comments.find("Data_block_1.temperature")           # in comments.languages_present[0] when it has a text in it
+comments.find("Data_block_1.temperature", "de-DE")  # in one language
+```
+
 S7CommPlus is used by newer S7-1200/1500 PLCs when classic PUT/GET access is
 disabled. This is an unofficial implementation and is not affiliated with,
 endorsed by, or supported by Siemens AG. Test against an isolated controller

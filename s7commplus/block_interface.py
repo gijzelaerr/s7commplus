@@ -19,6 +19,7 @@ import xml.etree.ElementTree as ET
 import zlib
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Literal, get_args
 
 from .blob_decompressor import PresetStream, find_preset_stream, decompress_blob
 
@@ -27,7 +28,7 @@ logger = logging.getLogger(__name__)
 # The Part kinds seen embedding the FB or UDT a DB is declared with, so far only on an S7-1500 with FW V2.9
 # (the instance DB and DB-of-UDT fixtures in tests/test_block_interface.py). A kind added here is recognized
 # by BlockInterface.from_xml as well; a part of any other kind is not taken as a source.
-_SOURCE_KINDS = ("BlockSource", "DataTypeSource")
+SourceKind = Literal["BlockSource", "DataTypeSource"]
 
 # Interface-description preset-dict kinds, most preferred first. ``DebugInfo IntfDesc``
 # carries the optimized (symbolic-access) block interface; ``IntfDesc`` the standard one.
@@ -274,14 +275,14 @@ class BlockInterface:
         kind: str | None = None
         if primary is not None and primary.get("Kind") == "Values":
             # A DB declared of another type embeds that type below its Values part, in a part of one of the
-            # _SOURCE_KINDS, such as the FB of an instance DB or the UDT of a DB of a UDT. A part of any
+            # SourceKind kinds, such as the FB of an instance DB or the UDT of a DB of a UDT. A part of any
             # other kind is not taken as a source: the instance DB of a system type only references it, in a
             # part without a Kind. ``VersionElement`` also names the type, but truncated or with its library
             # path; ``Block`` is the reliable one.
             primary = primary.find("SubParts/Part")
             if primary is not None and (source := primary.get("Block") or None):
                 part_kind = primary.get("Kind")
-                if part_kind in _SOURCE_KINDS:
+                if part_kind in get_args(SourceKind):
                     kind = part_kind
                     references.discard(source)
                 else:

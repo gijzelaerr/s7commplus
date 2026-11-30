@@ -69,7 +69,7 @@ def decompress_blob(data: bytes, offset: int = 0) -> str:
     return result.decode("utf-8")
 
 
-def _compress_blob(text: str, preset: PresetIdentity) -> bytes:
+def compress_blob(text: str, preset: PresetIdentity) -> bytes:
     """Compress ``text`` against a preset dictionary, the inverse of :func:`decompress_blob`.
 
     Args:

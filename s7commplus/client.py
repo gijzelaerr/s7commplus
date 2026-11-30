@@ -39,7 +39,7 @@ from .alarm import (
     parse_alarm_notification,
 )
 from .blob_decompressor import find_and_decompress
-from .comments import CommentCollector, Comments
+from .comments import CommentCollector, Comments, collect_comments
 from .codec import (
     decode_pvalue_to_bytes,
     encode_item_address,
@@ -1992,11 +1992,14 @@ class S7CommPlusClient(_ClientMethods):
     def get_comments(self, max_comments: int = 1_000_000, max_depth: int = 64) -> Comments:
         """Read the comments typed in TIA Portal for every data block and process area.
 
-        .. warning:: This method is **experimental** and may change. Verified on S7-1500 V2 TLS sessions only.
+        .. warning:: This method is **experimental** and may change. Verified on S7-1200 and S7-1500 V2 TLS sessions only.
 
         Explores the program once for the name, interface and comments of every block
-        and process area (see `CommentCollector`). An object whose interface or
-        comment document is corrupt is skipped.
+        and process area. An object whose interface or comment document is corrupt is skipped.
+
+        Every member typed with a UDT or an FB gets a copy of that block's comments, so a few
+        nested UDTs can multiply into very many names; the limits stop a program, or a PLC,
+        that expands them without bound.
 
         Example::
 
@@ -2005,8 +2008,8 @@ class S7CommPlusClient(_ClientMethods):
                 print(variable["name"], comments.find(variable["name"]))
 
         Args:
-            max_comments: The most comments to resolve, as for `CommentCollector.resolve`.
-            max_depth: The most levels of blocks typed with a block, as for `CommentCollector.resolve`.
+            max_comments: The most comments to resolve, counted over every block and copy.
+            max_depth: The most levels of blocks typed with a block, such as UDTs nested in UDTs.
 
         Returns:
             The comments, keyed by the names `browse` returns.
@@ -2015,16 +2018,15 @@ class S7CommPlusClient(_ClientMethods):
             NotImplementedError: On a V1 SessionKey session, which does not explore the program.
             S7ReturnValueError: If the PLC answers an EXPLORE of the program with a non-zero ReturnValue.
             ValueError: If the reply is truncated or malformed, or the comments exceed the limits
-                of `CommentCollector.resolve`.
+                `max_comments` and `max_depth`.
         """
         connection = self._require_connected()
         # explore() drops the attribute list on every SessionKey session, legacy_s7_1500 included
         if connection._session_key is not None:
             raise NotImplementedError("get_comments() is not supported on V1 SessionKey sessions")
         # names and documents from one snapshot of the program
-        collector = CommentCollector()
-        collector.add(self.explore(Ids.NATIVE_THE_PLC_PROGRAM_RID, CommentCollector.ATTRIBUTES))
-        return collector.resolve(max_comments, max_depth)
+        payload = self.explore(Ids.NATIVE_THE_PLC_PROGRAM_RID, CommentCollector.ATTRIBUTES)
+        return collect_comments(payload, max_comments=max_comments, max_depth=max_depth)
 
     @_retry_on_dropped_connection
     def browse(self) -> list[dict[str, Any]]:

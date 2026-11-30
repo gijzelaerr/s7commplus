@@ -326,7 +326,12 @@ of a Struct or UDT array for that field in every element
 (``"DB.motors[1].speed"`` to ``"DB.motors.speed"``). It returns ``None`` when
 there is no comment, and a structure's members do not inherit its comment.
 
-The method is experimental and verified on S7-1500 V2 TLS sessions only.
+Without a language, ``find`` and ``comments[name]`` use the first language of
+``comments.languages_present`` that the name has a text in. That tuple lists every
+language in the order the comments first use it, so every name defaults to the same
+language wherever it has a text in it. Pass a language to pick another one.
+
+The method is experimental and verified on S7-1200 and S7-1500 V2 TLS sessions only.
 Comments on the fields of a system type such as ``CREF`` are not resolved, and
 V1 SessionKey sessions raise ``NotImplementedError``.
 

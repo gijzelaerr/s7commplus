@@ -56,10 +56,7 @@ Comments
 --------
 
 .. autoclass:: s7commplus.Comments
-   :members: find, languages
-
-.. autoclass:: s7commplus.CommentCollector
-   :members:
+   :members: find, languages, languages_present
 
 Subscriptions and alarms
 ------------------------

@@ -13,7 +13,7 @@ takes the documents of every block and process area, which one EXPLORE of the
 program returns, and resolves them together. It does no I/O, so both clients
 share it and only send that EXPLORE.
 
-Verified on S7-1500 V2 TLS sessions only.
+Verified on S7-1200 and S7-1500 V2 TLS sessions only.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ import logging
 import re
 import struct
 import xml.etree.ElementTree as ET
+from collections import deque
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import ClassVar
@@ -37,17 +38,9 @@ logger = logging.getLogger(__name__)
 # The name `browse()` gives the tags of each process area, by the area's RID. A DB can have the same name.
 _AREAS: dict[int, str] = {rid: name for name, rid, _ in PROCESS_AREAS}
 
-# Program objects that can own an interface: DB, FB, FC, the two OB classes and UDT.
-_BLOCK_CLASS_IDS = frozenset(
-    {
-        Ids.DB_CLASS_RID,
-        Ids.FB_CLASS_RID,
-        Ids.FC_CLASS_RID,
-        Ids.CYCLIC_OB_CLASS_RID,
-        Ids.PROGRAM_CYCLE_OB_CLASS_RID,
-        Ids.UDT_CLASS_RID,
-    }
-)
+# The blocks whose comments browse() names can carry: DBs, and the FBs and UDTs a member or a DB is declared with.
+# An FC or an OB types no member, and browse() names none of their variables.
+_BLOCK_CLASS_IDS = frozenset({Ids.DB_CLASS_RID, Ids.FB_CLASS_RID, Ids.UDT_CLASS_RID})
 
 _LINE_COMMENTS = "LineComm"
 _TAG_COMMENTS = "TagLineComm"
@@ -120,9 +113,10 @@ def _parse_comments(streams: Iterable[PresetStream], kind: str, key: str) -> dic
             if (value := comment.get(key)) is None:
                 skipped += 1
                 continue
-            texts = comments.setdefault(value, {})
-            for entry in comment.iter("DictEntry"):
-                texts[entry.get("Language", "")] = entry.text or ""
+            texts = {entry.get("Language", ""): entry.text for entry in comment.iter("DictEntry") if entry.text is not None}
+            # a comment with only empty entries would still count toward max_comments
+            if texts:
+                comments.setdefault(value, {}).update(texts)
     if skipped:
         logger.debug("Skipping %d comments without a %s attribute", skipped, key)
     return comments
@@ -131,7 +125,8 @@ def _parse_comments(streams: Iterable[PresetStream], kind: str, key: str) -> dic
 class Comments(Mapping[str, str]):
     """Comments keyed by the variable names `browse()` returns, e.g. ``"Motors.speed[1]"`` or ``"IArea.Start"``.
 
-    ``comments[name]`` is the text in the first language the PLC sent.
+    ``comments[name]`` is the text in the first language of `languages_present` that the comment has,
+    so every name defaults to the same language where it has a text in it.
 
     Example::
 
@@ -141,7 +136,14 @@ class Comments(Mapping[str, str]):
     """
 
     def __init__(self, entries: Mapping[str, Mapping[str, str]]) -> None:
-        self._entries = {name: dict(texts) for name, texts in entries.items() if texts}
+        # One order for every entry: merging a typed block's texts into a member's own leaves each
+        # entry in an order of its own, which would make the default differ between names
+        #: Every language a comment has, in the order it is first seen; the first is the default.
+        self.languages_present: tuple[str, ...] = tuple(
+            dict.fromkeys(language for texts in entries.values() for language in texts)
+        )
+        rank = {language: i for i, language in enumerate(self.languages_present)}
+        self._entries = {name: dict(sorted(texts.items(), key=lambda t: rank[t[0]])) for name, texts in entries.items() if texts}
         # Where the entries of each name without indexes keep indexes: find() tries only these layouts,
         # at most one per stored layout, instead of every subset of the name's indexes (2**n for n of them)
         self._layouts: dict[str, set[frozenset[int]]] = {}
@@ -159,8 +161,13 @@ class Comments(Mapping[str, str]):
         return len(self._entries)
 
     def languages(self, name: str) -> dict[str, str]:
-        """Every text of a comment by language, or an empty dict when `name` has no comment of its own."""
-        return dict(self._entries.get(name, {}))
+        """The text `find` returns for each language, or an empty dict when there is none."""
+        merged: dict[str, str] = {}
+        for candidate in self._candidates(name):
+            for language, text in self._entries.get(candidate, {}).items():
+                # the nearest name wins, as in find()
+                merged.setdefault(language, text)
+        return merged
 
     def find(self, name: str, language: str | None = None) -> str | None:
         """The comment of a variable, of the array the variable is an element of, or of its field in every element.
@@ -177,11 +184,20 @@ class Comments(Mapping[str, str]):
 
         Args:
             name: Variable name as `browse()` returns it.
-            language: Language of the text, e.g. ``"en-US"``; None takes the first one.
+            language: Language of the text, e.g. ``"en-US"``; None takes the first language of
+                `languages_present` that any of these names has a text in.
 
         Returns:
             The text, or None when none of these has a comment in that language.
         """
+        texts = self.languages(name)
+        if language is not None:
+            return texts.get(language)
+        # one default for every name, rather than whichever language its nearest comment has
+        return next((texts[present] for present in self.languages_present if present in texts), None)
+
+    def _candidates(self, name: str) -> Iterator[str]:
+        """`name` and the names `find` falls back to, in the order it tries them."""
         shape, indexes = _split_indexes(name)
         offsets = [offset for offset, _ in indexes]
         # a layout fits when the name has an index at every offset it keeps
@@ -201,11 +217,7 @@ class Comments(Mapping[str, str]):
                 if offset in layout:
                     parts += [shape[last:offset], index]
                     last = offset
-            candidate = "".join([*parts, shape[last:]])
-            texts = self._entries.get(candidate, {})
-            if (text := next(iter(texts.values()), None) if language is None else texts.get(language)) is not None:
-                return text
-        return None
+            yield "".join([*parts, shape[last:]])
 
 
 def _split_indexes(name: str) -> tuple[str, list[tuple[int, str]]]:
@@ -256,8 +268,9 @@ class CommentCollector:
         Every object in the reply that carries a name and a document is taken, at any
         depth, so the reply can be that of the program or of a single block. An object
         without `Ids.OBJECT_VARIABLE_TYPE_NAME` is skipped, so explore with `ATTRIBUTES`.
-        A block or process area added again replaces the one added before. An object whose
-        interface or comment document is corrupt is skipped and logged.
+        A block or process area added again with its documents replaces the one added before;
+        one added again without them, or with a corrupt one, keeps it. An object whose interface
+        or comment document is corrupt is skipped and logged.
 
         Args:
             explore_payload: An EXPLORE reply, as `Client.explore` returns it.
@@ -268,11 +281,11 @@ class CommentCollector:
         try:
             _return_value, offset = decode_uint64_vlq(explore_payload, 0)
             offset = explore_payload.find(START_OF_OBJECT, offset)
-            pending = parse_object_list(explore_payload, offset)[0] if offset >= 0 else []
+            pending = deque(parse_object_list(explore_payload, offset)[0] if offset >= 0 else [])
         except (struct.error, IndexError, RecursionError) as exc:
             raise ValueError(f"EXPLORE payload is truncated or malformed: {exc}") from exc
         while pending:
-            obj = pending.pop()
+            obj = pending.popleft()
             pending.extend(obj.objects)
             rid = obj.relation_id
             raw_name = obj.attributes.get(Ids.OBJECT_VARIABLE_TYPE_NAME, b"")
@@ -281,7 +294,7 @@ class CommentCollector:
             if rid not in _AREAS and not (name and obj.class_id in _BLOCK_CLASS_IDS):
                 continue
             # a data block, as ProgramObject.is_datablock tells it
-            if obj.class_id == Ids.DB_CLASS_RID and rid >> 16 == 0x8A0E:
+            if obj.class_id == Ids.DB_CLASS_RID and rid & 0xFFFF0000 == Ids.DB_ACCESS_AREA_BASE:
                 self._roots[name] = None
             # an S7-1500 puts a version before each stream and its checksum after it, so the streams are searched for
             streams = [
@@ -318,10 +331,21 @@ class CommentCollector:
             max_depth: The most levels of blocks typed with a block, such as UDTs nested in UDTs.
 
         Raises:
-            ValueError: The comments exceed `max_comments`, or the blocks nest deeper than `max_depth`.
+            ValueError: The comments exceed `max_comments`, or the blocks nest deeper than `max_depth`
+                or than Python's recursion limit allows.
         """
         resolver = _Resolver(self._blocks, max_comments, max_depth)
-        return Comments(resolver.program(self._roots, self._areas))
+        try:
+            return Comments(resolver.program(self._roots, self._areas))
+        except RecursionError as exc:
+            raise ValueError(f"Blocks typed with blocks nest too deep to resolve: {exc}") from exc
+
+
+def collect_comments(explore_payload: bytes, *, max_comments: int, max_depth: int) -> Comments:
+    """The comments of the EXPLORE reply of the program, resolved within the limits of `CommentCollector.resolve`."""
+    collector = CommentCollector()
+    collector.add(explore_payload)
+    return collector.resolve(max_comments=max_comments, max_depth=max_depth)
 
 
 class _Resolver:

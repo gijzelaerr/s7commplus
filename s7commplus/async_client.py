@@ -26,7 +26,7 @@ from . import typeinfo
 from .vlq import decode_uint64_vlq
 from .async_connection import S7CommPlusAsyncConnection
 from .blob_decompressor import find_and_decompress
-from .comments import CommentCollector, Comments
+from .comments import CommentCollector, Comments, collect_comments
 from .client import (
     _OPERATING_STATE_POLL_INTERVAL,
     _operating_state_target,
@@ -1699,7 +1699,7 @@ class S7CommPlusAsyncClient(_ClientMethods):
     async def get_comments(self, max_comments: int = 1_000_000, max_depth: int = 64) -> Comments:
         """Read the comments typed in TIA Portal for every data block and process area.
 
-        .. warning:: This method is **experimental** and may change. Verified on S7-1500 V2 TLS sessions only.
+        .. warning:: This method is **experimental** and may change. Verified on S7-1200 and S7-1500 V2 TLS sessions only.
 
         See `S7CommPlusClient.get_comments`.
 
@@ -1707,7 +1707,7 @@ class S7CommPlusAsyncClient(_ClientMethods):
             NotImplementedError: On a V1 SessionKey session, which does not explore the program.
             S7ReturnValueError: If the PLC answers an EXPLORE of the program with a non-zero ReturnValue.
             ValueError: If the reply is truncated or malformed, or the comments exceed the limits
-                of `CommentCollector.resolve`.
+                `max_comments` and `max_depth`.
         """
         connection = self._require_connected()
         # explore() drops the attribute list on every SessionKey session, legacy_s7_1500 included
@@ -1716,9 +1716,7 @@ class S7CommPlusAsyncClient(_ClientMethods):
         # names and documents from one snapshot of the program
         payload = await self.explore(Ids.NATIVE_THE_PLC_PROGRAM_RID, CommentCollector.ATTRIBUTES)
         # parsing a large program takes over 100 ms, so it runs off the event loop
-        collector = CommentCollector()
-        await asyncio.to_thread(collector.add, payload)
-        return await asyncio.to_thread(collector.resolve, max_comments, max_depth)
+        return await asyncio.to_thread(collect_comments, payload, max_comments=max_comments, max_depth=max_depth)
 
     @_retry_on_dropped_connection
     async def browse(self) -> list[dict[str, Any]]:

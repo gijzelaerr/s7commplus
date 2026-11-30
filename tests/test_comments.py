@@ -4,17 +4,19 @@ import base64
 import logging
 import re
 import struct
+import sys
 from collections.abc import Callable, Generator, Iterable
 from itertools import combinations
 from unittest.mock import patch
 
 import pytest
 
-from s7commplus import AsyncClient, Client, CommentCollector, Comments, ProgramObject, Server
-from s7commplus.blob_decompressor import PresetStream, _compress_blob, iter_preset_streams
+from s7commplus import AsyncClient, Client, Comments, ProgramObject, Server
+from s7commplus.blob_decompressor import PresetStream, iter_preset_streams
+from s7commplus.blob_decompressor import compress_blob as compress_preset_blob
 from s7commplus.client import _build_explore_request
 from s7commplus.codec import encode_pvalue_blob
-from s7commplus.comments import _BlockComments
+from s7commplus.comments import CommentCollector, _BlockComments
 from s7commplus.error import S7ReturnValueError
 from s7commplus.protocol import DataType, ElementID, FunctionCode, Ids
 from s7commplus.vlq import encode_uint32_vlq, encode_uint64_vlq
@@ -27,6 +29,7 @@ TAG_COMMENTS = 0xE2729EA1  # TagLineComm
 
 DB1, DB2, DB3 = 0x8A0E0001, 0x8A0E0002, 0x8A0E0003
 PUMP, IDLE, MOTOR, STRUCT_UDT = 0x8A120001, 0x8A120002, 0x89FD0001, 0x89FD0002
+CALC = 0x8A130001
 
 # DB1: an Int, a member of the UDT "Motor" that the interface does not embed, an array and an inline Struct
 DB1_INTERFACE = (
@@ -110,7 +113,7 @@ I_AREA_TAG_COMMENTS = (
 
 
 def compress_blob(xml: str, dictionary: int) -> bytes:
-    return _compress_blob(xml, ZLIB_DICT_IDENTITIES[dictionary])
+    return compress_preset_blob(xml, ZLIB_DICT_IDENTITIES[dictionary])
 
 
 @pytest.fixture()
@@ -237,27 +240,39 @@ def test_block_comments_ignore_a_header_cut_short():
     assert (block.interface.members, block.line_comments) == ([], {})
 
 
-def test_block_comments_skip_and_log_entries_without_key(caplog: pytest.LogCaptureFixture):
+def test_block_comments_skip_entries_without_key_or_text(caplog: pytest.LogCaptureFixture):
     caplog.set_level(logging.DEBUG, logger="s7commplus.comments")
     xml = (
         "<InterfaceLineComments>"
         '<Comment UId="1" RefID="10"><DictEntry Language="en-US">GRAPH7_INTERLOCK_ERROR</DictEntry></Comment>'
-        '<Comment Path="51"><DictEntry Language="en-US">kept</DictEntry></Comment>'
+        '<Comment Path="51"><DictEntry Language="en-US">kept</DictEntry><DictEntry Language="de-DE"/></Comment>'
+        '<Comment Path="52"><DictEntry Language="en-US"></DictEntry><DictEntry Language="de-DE"> </DictEntry></Comment>'
+        '<Comment Path="53"><DictEntry Language="de-DE"/></Comment>'
         "</InterfaceLineComments>"
     )
 
     assert _BlockComments.for_block(iter_preset_streams(compress_blob(xml, LINE_COMMENTS))).line_comments == {
-        "51": {"en-US": "kept"}
+        "51": {"en-US": "kept"},
+        "52": {"de-DE": " "},
     }
     assert "Skipping 1 comments without a Path attribute" in caplog.text
 
 
 def test_collector_resolves_data_blocks_and_areas_with_the_blocks_they_are_built_from(
-    objects: list[ProgramObject], payloads: dict[int, bytes]
+    objects: list[ProgramObject], payloads: dict[int, bytes], caplog: pytest.LogCaptureFixture
 ):
-    collector = _collect(objects, payloads)
+    # an FC types no member, so its documents are not parsed: a corrupt one is not even logged
+    objects.append(ProgramObject(CALC, Ids.FC_CLASS_RID, "Calc"))
+    payloads[CALC] = compress_blob("<InterfaceLineComments>", LINE_COMMENTS)
 
-    assert dict(collector.resolve()) == {
+    collector = _collect(objects, payloads)
+    comments = collector.resolve()
+
+    assert "Skipping" not in caplog.text
+
+    # the data blocks in the order the reply lists them, then the process areas
+    assert list(dict.fromkeys(name.split(".")[0] for name in comments)) == ["DB1", "DB2", "DB3", "IArea"]
+    assert dict(comments) == {
         "DB1.level": "Tank level",
         "DB1.limits": "Limits",
         "DB1.cfg.gain": "Gain",
@@ -341,6 +356,22 @@ def test_collector_limits_how_deep_blocks_nest(nested_udts: tuple[list[ProgramOb
     assert len(collector.resolve(max_depth=2)) == 2
     with pytest.raises(ValueError, match="deeper than 1 levels"):
         collector.resolve(max_depth=1)
+
+
+def test_collector_raises_value_error_when_blocks_nest_past_the_recursion_limit():
+    udt = (
+        '<BlockInterface><Part Kind="DataTypeSource" Block="U{0}"><Payload><Root>'
+        '<Member ID="51" Name="m" RID="0x91000001" Type=\'"U{1}"\' /></Root></Payload></Part></BlockInterface>'
+    )
+    db = '<BlockInterface><Part Kind="DBSource" Block="DB1"><Payload><Root><Member ID="51" Name="x" RID="0x91000001" Type=\'"U0"\' /></Root></Payload></Part></BlockInterface>'
+    count = sys.getrecursionlimit()
+    objects = [ProgramObject(DB1, Ids.DB_CLASS_RID, "DB1")]
+    objects += [ProgramObject(0x89FD0001 + i, Ids.UDT_CLASS_RID, f"U{i}") for i in range(count)]
+    payloads = {DB1: compress_blob(db, INTERFACE)}
+    payloads |= {0x89FD0001 + i: compress_blob(udt.format(i, i + 1), INTERFACE) for i in range(count)}
+
+    with pytest.raises(ValueError, match="nest too deep"):
+        _collect(objects, payloads).resolve(max_depth=count * 2)
 
 
 def test_collector_copies_the_comments_of_a_type_named_by_its_referenced_type():
@@ -499,7 +530,7 @@ def test_comments_find_tries_the_names_in_the_order_of_every_subset_of_indexes(n
     }
     comments = Comments(entries)
 
-    def every_subset(language: str | None) -> str | None:
+    def every_subset(language: str) -> str | None:
         # the lookup find() replaced: every subset of the indexes, the fewest and the innermost first
         indexes = [matched.span() for matched in re.finditer(r"\[[^\]]*\]", name)]
         for count in range(len(indexes) + 1):
@@ -508,11 +539,11 @@ def test_comments_find_tries_the_names_in_the_order_of_every_subset_of_indexes(n
                 for start, end in dropped:
                     candidate = candidate[:start] + candidate[end:]
                 texts = entries.get(candidate, {})
-                if (text := next(iter(texts.values()), None) if language is None else texts.get(language)) is not None:
+                if (text := texts.get(language)) is not None:
                     return text
         return None
 
-    for language in (None, "en-US", "de-DE"):
+    for language in ("en-US", "de-DE"):
         assert comments.find(name, language) == every_subset(language)
 
 
@@ -520,17 +551,36 @@ def test_comments_find_falls_back_when_the_language_is_missing():
     comments = Comments({"DB1.values": {"de-DE": "Werte"}, "DB1.values[1]": {"en-US": "First value"}})
 
     assert comments.find("DB1.values[1]", language="de-DE") == "Werte"
-    assert comments.find("DB1.values[1]") == "First value"
+    # de-DE is seen first, so it is the default
+    assert comments.find("DB1.values[1]") == "Werte"
+    assert comments.find("DB1.values[2]") == "Werte"
+    assert comments.languages("DB1.values[1]") == {"en-US": "First value", "de-DE": "Werte"}
+    assert comments.languages("DB1.values[2]") == {"de-DE": "Werte"}
+    assert comments.languages("DB1.other[2]") == {}
 
 
 def test_comments_languages(objects: list[ProgramObject], payloads: dict[int, bytes]):
     comments = _collect(objects, payloads).resolve()
 
+    assert comments.languages_present == ("en-US", "de-DE")
     assert comments["DB1.level"] == "Tank level"
     assert comments.find("DB1.level", language="de-DE") == "Füllstand"
     assert comments.find("DB1.level", language="fr-FR") is None
     assert comments.languages("DB1.level") == {"en-US": "Tank level", "de-DE": "Füllstand"}
     assert comments.languages("DB1.cfg") == {}
+
+
+def test_comments_default_to_the_first_language_seen_for_every_name():
+    # regression: the default was the first language of each entry, which merging left in a different order per name
+    comments = Comments(
+        {"DB.a": {"en-US": "A", "de-DE": "A-de"}, "DB.b": {"de-DE": "B-de", "en-US": "B"}, "DB.c": {"de-DE": "C-de"}}
+    )
+
+    assert comments.languages_present == ("en-US", "de-DE")
+    assert comments["DB.a"] == "A"
+    assert comments["DB.b"] == "B"
+    assert comments.find("DB.b") == "B"
+    assert comments["DB.c"] == "C-de"
 
 
 def test_comments_drop_names_without_text():
@@ -617,28 +667,24 @@ async def test_async_get_comments(server: Server):
     ]
 
 
-def test_get_comments_raises_an_error_other_than_object_not_found(server: Server):
+def test_get_comments_raises_on_a_non_zero_return_value(server: Server):
     with Client() as client:
         client.connect("127.0.0.1", port=server.port)
-        # -63, as an S7-1500 V2.9 answers an EXPLORE of an object that lacks the requested relation
-        refusal = S7ReturnValueError("EXPLORE failed", 0x80208100217BFFC1, b"")
-
-        with patch.object(client, "explore", side_effect=refusal), pytest.raises(S7ReturnValueError) as raised:
+        # the emulator then answers the program EXPLORE as a PLC answers one of an object it lacks
+        with patch.object(server, "_explore_object_exists", return_value=False), pytest.raises(S7ReturnValueError) as raised:
             client.get_comments()
 
-    assert raised.value.error_code == -63
+    assert raised.value.error_code == -12
 
 
 @pytest.mark.asyncio
-async def test_async_get_comments_raises_an_error_other_than_object_not_found(server: Server):
+async def test_async_get_comments_raises_on_a_non_zero_return_value(server: Server):
     async with AsyncClient() as client:
         await client.connect("127.0.0.1", port=server.port)
-        refusal = S7ReturnValueError("EXPLORE failed", 0x80208100217BFFC1, b"")
-
-        with patch.object(client, "explore", side_effect=refusal), pytest.raises(S7ReturnValueError) as raised:
+        with patch.object(server, "_explore_object_exists", return_value=False), pytest.raises(S7ReturnValueError) as raised:
             await client.get_comments()
 
-    assert raised.value.error_code == -63
+    assert raised.value.error_code == -12
 
 
 def test_get_comments_skips_a_block_with_a_corrupt_document(server: Server, caplog: pytest.LogCaptureFixture):

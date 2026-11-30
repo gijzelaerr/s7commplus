@@ -37,7 +37,7 @@ from collections.abc import Mapping, Sequence
 from enum import IntEnum
 from typing import Any, Callable, Optional
 
-from .blob_decompressor import _compress_blob
+from .blob_decompressor import compress_blob
 from .codec import (
     decode_header,
     decode_pvalue_to_bytes,
@@ -491,7 +491,7 @@ class S7CommPlusServer:
             raise ValueError(f"Object 0x{rid:08X} is not a registered data block or program object, nor a process area")
         if dictionary not in ZLIB_DICT_IDENTITIES:
             raise ValueError(f"0x{dictionary:08X} is not a preset dictionary")
-        self._explore_documents.setdefault(rid, []).append((attribute, _compress_blob(xml, ZLIB_DICT_IDENTITIES[dictionary])))
+        self._explore_documents.setdefault(rid, []).append((attribute, compress_blob(xml, ZLIB_DICT_IDENTITIES[dictionary])))
 
     def get_db(self, db_number: int) -> Optional[DataBlock]:
         """Get a registered data block."""
