@@ -679,6 +679,11 @@ class TestDecodePValue:
         data = bytes.fromhex("90808213 0000000000000000 02 04 01010000")
         assert decode_blob_element(data, 0) == (0x02000113, b"\x01\x01\x00\x00", len(data))
 
+    def test_type_safe_blob_flags_0x83_from_s7_1500_v1_8(self) -> None:
+        # CPU 1512SP F-1 PN FW V1.8.4: the alarm's DINT associated value 424242, flags VLQ 81 03
+        data = bytes.fromhex("90808007 0000000000000000 8103 04 00067932")
+        assert decode_blob_element(data, 0) == (0x02000007, bytes.fromhex("00067932"), len(data))
+
     def test_type_safe_blob_flags_0x03_keep_the_length_layout(self) -> None:
         data = b"\x02" + bytes(8) + b"\x03" + b"\x02\xaa\xbb"
         assert decode_blob_element(data, 0) == (2, b"\xaa\xbb", len(data))

@@ -544,8 +544,10 @@ def decode_blob_element(data: bytes, offset: int) -> tuple[int, bytes, int]:
         consumed += 8
         blob_flags, c = decode_uint32_vlq(data, offset + consumed)
         consumed += c
-        if blob_flags not in (0x02, 0x03):
-            # only 0x02 has been captured; 0x03 with the same layout is unverified
+        if blob_flags not in (0x02, 0x03, 0x83):
+            # 0x02 comes from S7-1500 FW V2.9. A CPU 1512SP F-1 PN FW V1.8.4 sends 0x83 (VLQ 81 03)
+            # for the same alarm associated value, with the same length and data after it: the
+            # DINT 424242 reads back exactly. 0x03 with the same layout is unverified.
             raise ValueError(f"Unsupported type-safe BLOB flags: {blob_flags:#x}")
     length, c = decode_uint32_vlq(data, offset + consumed)
     consumed += c
