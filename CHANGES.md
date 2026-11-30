@@ -1,6 +1,25 @@
 CHANGES
 =======
 
+0.8.1 (2026-11-30)
+------------------
+
+A patch release for password legitimation on V1 SessionKey sessions without
+TLS.
+
+### Bug fixes
+
+* Password legitimation works on S7-1200 and S7-1500 V1 SessionKey sessions
+  without TLS. The client wrote the legitimation answer to address 1846 in a
+  layout these PLCs refuse, so every password failed with
+  `0x8318890001E1FFFE`. It now sends the layout a recorded client uses: key
+  qualifier 1, no item-number byte, and the IntegrityId before a four-byte fill.
+  After a password legitimation an S7-1200 skips only the read IntegrityId.
+  Checked on a CPU 1512C-1 PN FW V2.9, a CPU 1511-1 PN FW V2.9.9 and a CPU 1211C
+  FW V4.5.2 configured as V4.2 (#34, #256).
+* On an S7-1500 that has no password configured, `connect(password=...)` without
+  TLS no longer fails. The PLC accepts the legitimation at full access (#256).
+
 0.8.0 (2026-11-30)
 ------------------
 
