@@ -45,6 +45,7 @@ from .connection import (
     _check_certificate_pin,
     _parse_get_var_substreamed_response,
     _parse_protection_level_response,
+    FamilyOnlyFingerprintError,
     _resolve_session_key_fingerprint,
     _sends_session_activation,
     _tls_key_log,
@@ -308,6 +309,11 @@ class S7CommPlusAsyncConnection(SessionCore):
             self._session_key_fingerprint_override = _resolve_session_key_fingerprint(
                 self._public_key_fingerprint, self._session_key_fingerprint_override
             )
+            if self._session_key_fingerprint_override is None:
+                unadvertised_family = self._unadvertised_key_family()
+                if unadvertised_family is not None:
+                    # The client probes the family's bundled keys on fresh sessions.
+                    raise FamilyOnlyFingerprintError(unadvertised_family)
 
             # After CreateObject (which always uses V1 framing), data PDUs over TLS
             # use ProtocolVersion V2 on a real S7-1500 (matches the C# reference driver).

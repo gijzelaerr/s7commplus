@@ -685,6 +685,11 @@ class S7CommPlusConnection(SessionCore):
             self._session_key_fingerprint_override = _resolve_session_key_fingerprint(
                 self._public_key_fingerprint, self._session_key_fingerprint_override
             )
+            if self._session_key_fingerprint_override is None:
+                unadvertised_family = self._unadvertised_key_family()
+                if unadvertised_family is not None:
+                    # The client probes the family's bundled keys on fresh sessions.
+                    raise FamilyOnlyFingerprintError(unadvertised_family)
 
             # After CreateObject (V1), data PDUs over TLS use ProtocolVersion V2 (matches C# driver)
             if self._tls_active:

@@ -375,6 +375,8 @@ class _ReplyWait:
 
 # An S7-1200 order number: 6ES7 21x-... or the SIPLUS 6AG1 21x-...
 _S7_1200_ORDER_NUMBER = re.compile(r"(?:^|;)\s*(?:6ES7|6AG1) 21\d-")
+# An S7-1500 CPU order number, the SP and F variants included: 6ES7 51x-... or SIPLUS 6AG1 51x-...
+_S7_1500_ORDER_NUMBER = re.compile(r"(?:^|;)\s*(?:6ES7|6AG1) 51\d-")
 
 
 def _alarm_texts_and_domain_filter(family: Optional[KeyFamily], server_session_version: Optional[bytes] = None) -> bool:
@@ -792,16 +794,44 @@ class SessionCore:
             logger.debug("SessionKey auth: no challenge captured from CreateObject")
             return None
 
-        if self._public_key_fingerprint is None:
+        # A candidate key is used whether or not the PLC advertised one: an S7-1500
+        # on FW V1.8 advertises none (see `_unadvertised_key_family`).
+        fingerprint = self._session_key_fingerprint_override or self._public_key_fingerprint
+        if fingerprint is None:
             logger.debug("SessionKey auth: no public key fingerprint captured")
             return None
-
-        fingerprint = self._session_key_fingerprint_override or self._public_key_fingerprint
         result = _generate_session_key_blob(self._session_challenge, fingerprint)
         if result is None:
             return None
         blob, session_key, self._v1_session_key_public_key, self._v1_session_key_family = result
         return blob, session_key
+
+    def _unadvertised_key_family(self) -> Optional[int]:
+        """The key family to probe when the PLC sends a session challenge but no key id.
+
+        A CPU 1512SP F-1 PN on FW V1.8.4 answers CreateObject with a 20-byte
+        challenge, ReturnValue 17 and no public-key fingerprint. TIA Portal V21
+        then sends a SessionKey for the S7-1500 key ``00:181B7B0847D11694``,
+        which the PLC accepts (MMTEC lab capture of 2026-11-30), and so does
+        this client. The family comes from the order number in the
+        ServerSessionVersion. Only the S7-1500 is covered, since only that has
+        been seen; an S7-1200 without a key id keeps failing as before.
+
+        Returns:
+            0x00 for an S7-1500 on a V1 session without TLS that advertised no
+            key, otherwise None.
+        """
+        if (
+            self._tls_active
+            or self._public_key_fingerprint is not None
+            or self._session_challenge is None
+            or self._server_session_version is None
+        ):
+            return None
+        device = extract_session_version_string(self._server_session_version)
+        if device is not None and _S7_1500_ORDER_NUMBER.search(device):
+            return 0x00
+        return None
 
     def _encode_security_key_struct(self, blob: bytes, session_key: bytes) -> bytes:
         """Encode the SecurityKey struct for this connection's public key and family."""
