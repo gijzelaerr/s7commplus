@@ -64,11 +64,66 @@ from .protocol import (
     ProtocolVersion,
     SoftDataType,
 )
+from .identification import (
+    IM0_BLOCK_TYPE,
+    IM1_BLOCK_TYPE,
+    IM2_BLOCK_TYPE,
+    IM3_BLOCK_TYPE,
+    encode_timestamp_pvalue,
+    encode_wstring_pvalue,
+)
 from .typeinfo import PROCESS_AREAS
 from .vlq import decode_int32_vlq, decode_uint32_vlq, decode_uint64_vlq, encode_int32_vlq, encode_uint32_vlq, encode_uint64_vlq
 from .zlib_dicts import ZLIB_DICT_IDENTITIES
 
 logger = logging.getLogger(__name__)
+
+# The ReturnValue a CPU 1211C FW V4.5.2 sent for a GetVarSubStreamed it refused
+# before a login: SERVICE_ACCESS_DENIED (-100), generic ACCESS_DENIED (3).
+_ACCESS_DENIED_RETURN_VALUE = 0xAFF483000269FF9C
+
+
+def _ascii(text: str, width: int) -> bytes:
+    """An I&M text field: ASCII, padded with spaces to ``width``."""
+    return text.encode("ascii").ljust(width, b" ")[:width]
+
+
+def im_record(block_type: int, body: bytes) -> bytes:
+    """A PROFINET I&M record: block type, length (counted from the version) and version 1.0, then ``body``."""
+    return struct.pack(">HH", block_type, len(body) + 2) + b"\x01\x00" + body
+
+
+def default_identification_records(
+    order_number: str = "6ES7 215-1AG40-0XB0",
+    serial_number: str = "S C-EMULATOR0001",
+    hardware_revision: int = 5,
+    firmware: tuple[int, int, int] = (4, 2, 0),
+    plant_designation: str = "Plant",
+    location: str = "Location",
+    installation_date: str = "2026-01-01 00:00",
+    additional_information: str = "Emulator",
+) -> dict[int, bytes]:
+    """The I&M0 to I&M3 records the emulator returns, keyed by their address on object 49.
+
+    The layout follows the records a CPU 1211C and a CPU 1512SP F-1 PN sent to
+    TIA Portal V21. The default order number and firmware match the emulator's
+    device string.
+    """
+    im0 = (
+        b"\x00\x2a"  # vendor: Siemens
+        + _ascii(order_number, 20)
+        + _ascii(serial_number, 16)
+        + struct.pack(">H", hardware_revision)
+        + b"V"
+        + bytes(firmware)
+        + b"\x00\x00\x00\x00\x00\x00\x01\x01\x00\x0e"  # revision counter, profile, profile type, I&M version 1.1, I&M1-3 supported
+    )
+    return {
+        Ids.IM0_DATA: im_record(IM0_BLOCK_TYPE, im0),
+        Ids.IM1_DATA: im_record(IM1_BLOCK_TYPE, _ascii(plant_designation, 32) + _ascii(location, 22)),
+        Ids.IM2_DATA: im_record(IM2_BLOCK_TYPE, _ascii(installation_date, 16)),
+        Ids.IM3_DATA: im_record(IM3_BLOCK_TYPE, _ascii(additional_information, 54)),
+    }
 
 
 class CPUState(IntEnum):
@@ -273,6 +328,17 @@ class S7CommPlusServer:
         self._explore_documents: dict[int, list[tuple[int, bytes]]] = {}
         self._cpu_state = CPUState.RUN
         self._protocol_version = protocol_version
+
+        #: What GetVarSubStreamed on object 49 returns per I&M address: the record with
+        #: its PROFINET block header. Tests may replace or remove records.
+        self.identification_records: dict[int, bytes] = default_identification_records()
+        #: The module name returned for theCPUcommon's ObjectVariableTypeName (233).
+        self.module_name: Optional[str] = "PLC_1"
+        #: Identification and clock addresses this emulator refuses with ACCESS_DENIED,
+        #: as a protected PLC does before a login.
+        self.refused_reads: set[int] = set()
+        #: The clock (``Ids.CPU_COMMON_TIME``) in nanoseconds since 1970 UTC; a SetVariable changes it.
+        self.plc_time_ns: int = 1_796_000_000 * 1_000_000_000
         self._next_session_id = 1
 
         self._server_socket: Optional[socket.socket] = None
@@ -1609,6 +1675,9 @@ class S7CommPlusServer:
         (ServerSessionRequest) during the post-auth legitimation, and
         to finalize legitimation via object 50 / address 7920.
         """
+        value = self._identification_value(request_data)
+        if value is not None:
+            return self._get_var_substreamed_reply(seq_num, value)
         response = bytearray()
         response += self._build_response_header(FunctionCode.GET_VAR_SUBSTREAMED, seq_num)
         response += encode_uint64_vlq(0)  # ReturnValue: success
@@ -1629,6 +1698,46 @@ class S7CommPlusServer:
 
         # V1 responses retain the legacy zero IntegrityId field. V2+ responses
         # receive the current per-client counter in _process_request().
+        if self._protocol_version < ProtocolVersion.V2:
+            response += encode_uint32_vlq(0)
+        return bytes(response)
+
+    def _identification_value(self, request_data: bytes) -> Optional[bytes]:
+        """The reply value for an identification or clock read, or None for any other read.
+
+        Returns the encoded PValue, or ``b""`` for a refused or unknown address,
+        which :meth:`_get_var_substreamed_reply` answers with ACCESS_DENIED or
+        OBJECT_NOT_FOUND.
+        """
+        try:
+            object_id = struct.unpack_from(">I", request_data, 0)[0]
+            address, _ = decode_uint32_vlq(request_data, 7)
+        except (struct.error, ValueError):
+            return None
+        if object_id == Ids.NATIVE_THE_IM_DATA_RID:
+            if address in self.refused_reads or address not in self.identification_records:
+                return b""
+            record = self.identification_records[address]
+            return bytes([0x00, DataType.BLOB]) + encode_uint32_vlq(0) + encode_uint32_vlq(len(record)) + record
+        if object_id == Ids.NATIVE_THE_CPU_COMMON_RID and address in (Ids.OBJECT_VARIABLE_TYPE_NAME, Ids.CPU_COMMON_TIME):
+            if address in self.refused_reads:
+                return b""
+            if address == Ids.CPU_COMMON_TIME:
+                return encode_timestamp_pvalue(self.plc_time_ns)
+            return b"" if self.module_name is None else encode_wstring_pvalue(self.module_name)
+        return None
+
+    def _get_var_substreamed_reply(self, seq_num: int, value: bytes) -> bytes:
+        """A GetVarSubStreamed reply laid out as the PLCs in the identification captures answer.
+
+        An empty ``value`` is refused with ACCESS_DENIED, the code a CPU 1211C sends
+        before a login.
+        """
+        response = bytearray(self._build_response_header(FunctionCode.GET_VAR_SUBSTREAMED, seq_num))
+        if not value:
+            response += encode_uint64_vlq(_ACCESS_DENIED_RETURN_VALUE)
+        else:
+            response += encode_uint64_vlq(0) + b"\x00" + value
         if self._protocol_version < ProtocolVersion.V2:
             response += encode_uint32_vlq(0)
         return bytes(response)
@@ -1667,6 +1776,9 @@ class S7CommPlusServer:
             request_data, 4 + consumed + address_length
         ):
             return self._build_error_response(seq_num, session_id, FunctionCode.SET_VARIABLE)
+        if address == Ids.CPU_COMMON_TIME and _count == 1:
+            if address in self.refused_reads or not self._apply_time_write(request_data, 4 + consumed + address_length):
+                return self._build_error_response(seq_num, session_id, FunctionCode.SET_VARIABLE)
         response = bytearray()
         response += self._build_response_header(FunctionCode.SET_VARIABLE, seq_num)
         response += encode_uint32_vlq(0)  # Return code: success
@@ -1697,6 +1809,13 @@ class S7CommPlusServer:
             with self._lock:
                 self._cpu_state = new_state
             logger.debug("SetVariable: OperatingStateREQ=%d -> cpu_state=%s", state_value, new_state.name)
+        return True
+
+    def _apply_time_write(self, request_data: bytes, offset: int) -> bool:
+        """Set :attr:`plc_time_ns` from a clock write; False if it is not a Timestamp."""
+        if request_data[offset : offset + 2] != bytes([0x00, DataType.TIMESTAMP]) or len(request_data) < offset + 10:
+            return False
+        self.plc_time_ns = struct.unpack_from(">Q", request_data, offset + 2)[0]
         return True
 
     def _accept_session_key_renewal(self, request_data: bytes) -> bool:

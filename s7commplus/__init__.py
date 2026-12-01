@@ -31,6 +31,7 @@ from .client import S7CommPlusClient as Client
 from .comments import Comments
 from .connection import S7CommPlusConnection
 from .devices import DEVICE_NAMES, DeviceInfo, device_family, device_name, parse_device_string
+from .identification import PlcIdentification
 from .error import (
     S7AuthenticationError,
     S7CertificateError,
@@ -117,6 +118,7 @@ __all__ = [
     "device_name",
     "parse_device_string",
     "DeviceInfo",
+    "PlcIdentification",
     "find_and_decompress",
     "find_preset_stream",
     "iter_preset_headers",

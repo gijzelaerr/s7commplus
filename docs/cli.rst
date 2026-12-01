@@ -94,12 +94,30 @@ PLC information
    s7commplus info --host 192.168.1.10
    s7commplus info --host 192.168.1.10 --tls --json
 
-``info`` prints what the PLC reports when the session is set up: the module,
-article number and firmware (from the device string the PLC sends at connect,
-for example ``1;6ES7 512-1SK01-0AB0;V1.8``), the CPU state, the protocol version,
-TLS and the certificate fingerprint, the SessionKey in use, the protection level
-and the OMS versions. It sends no request beyond the CPU-state read.
-``Client.device_info`` and ``Client.session_key_fingerprint`` give the same in code.
+``info`` prints the module and its name in the TIA project, the article number,
+the full firmware version (``V4.5.2``), the hardware revision, the serial number,
+the plant designation, location, installation date and additional information
+set in the hardware configuration, the CPU state, the protocol version, TLS and
+the certificate fingerprint, the SessionKey in use, the protection level and the
+OMS versions. The identification comes from ``Client.read_identification()``;
+a field the PLC refuses to a session without a password is left out (``null``
+with ``--json``), and the article number and firmware then fall back to the
+device string the PLC sends at connect (for example
+``1;6ES7 512-1SK01-0AB0;V1.8``). ``Client.device_info`` and
+``Client.session_key_fingerprint`` give the rest in code.
+
+PLC clock
+---------
+
+.. code-block:: console
+
+   s7commplus time --host 192.168.1.10
+   s7commplus time --host 192.168.1.10 --set now
+   s7commplus time --host 192.168.1.10 --set 2026-12-01T12:00:00+01:00
+
+``time`` prints the PLC's clock in UTC, as ISO 8601. ``--set`` first sets it,
+to this computer's clock with ``now`` or to the time given, which must carry
+its UTC offset: the PLC keeps its clock in UTC.
 
 Logging
 -------

@@ -4,6 +4,7 @@ Reference: thomas-v2/S7CommPlusDriver (C#, LGPL-3.0)
 """
 
 import asyncio
+import datetime
 import functools
 import logging
 import struct
@@ -13,6 +14,14 @@ from collections.abc import AsyncIterator, Coroutine, Mapping, Sequence
 from typing import Any, Awaitable, Callable, Concatenate, Literal, Optional, ParamSpec, TypeVar
 
 from .devices import DeviceInfo
+from .identification import (
+    PlcIdentification,
+    clock_from_reply,
+    clock_read_payload,
+    clock_write_payload,
+    identification_from_replies,
+    identification_reads,
+)
 from .error import (
     S7ConnectionError,
     S7NotConnectedError,
@@ -923,6 +932,80 @@ class S7CommPlusAsyncClient(_ClientMethods):
         response = await connection.send_request(FunctionCode.EXPLORE, payload, integrity_tail=5, reassemble=True)
         parse_or_raise_for_return_value(response, "CPU state read")
         return _parse_cpu_state(response)
+
+    @_retry_on_dropped_connection
+    async def read_identification(self) -> PlcIdentification:
+        """Read what the CPU reports about itself: serial number, full firmware version, plant designation and more.
+
+        Reads the CPU's four PROFINET I&M records and its module name, as TIA
+        Portal's "Online & diagnostics" page does, with one request each. A
+        read the PLC refuses leaves its fields ``None``: a CPU 1211C FW V4.5
+        with a password answers the I&M0 record (order number, serial number,
+        hardware revision, firmware) before a login, while TIA read the other
+        records and the module name only after logging in.
+
+        Follows TIA Portal V21 captures of a CPU 1211C FW V4.5.2 and a CPU 1512SP
+        F-1 PN FW V1.8.4. Read in full from a CPU 1512SP F-1 PN FW V1.8.4 (V1), a
+        CPU 1511-1 PN FW V2.9.9 (V1, and V2 with TLS) and a CPU 1512SP F-1 PN FW
+        V3.0.3 (TLS), the last also at protection level 3 before a login.
+
+        Returns:
+            A :class:`~s7commplus.identification.PlcIdentification`.
+
+        Raises:
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ProtocolError: If a reply is malformed.
+        """
+        connection = self._require_connected()
+        replies = {
+            key: await connection.send_request(FunctionCode.GET_VAR_SUBSTREAMED, payload, integrity_tail=4)
+            for key, payload in identification_reads()
+        }
+        return identification_from_replies(replies)
+
+    @_retry_on_dropped_connection
+    async def get_plc_time(self) -> datetime.datetime:
+        """Read the PLC's clock.
+
+        TIA follows the clock with a subscription instead; this reads the same
+        variable directly. Read from a CPU 1512SP F-1 PN FW V1.8.4 and V3.0.3 and a
+        CPU 1511-1 PN FW V2.9.9.
+
+        Returns:
+            The PLC time as a timezone-aware UTC :class:`datetime.datetime`.
+            The PLC counts nanoseconds; microseconds are kept.
+
+        Raises:
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ReturnValueError: If the PLC refuses the read.
+            S7ProtocolError: If the reply is malformed.
+        """
+        connection = self._require_connected()
+        reply = await connection.send_request(FunctionCode.GET_VAR_SUBSTREAMED, clock_read_payload(), integrity_tail=4)
+        return clock_from_reply(reply)
+
+    async def set_plc_time(self, value: datetime.datetime) -> None:
+        """Set the PLC's clock, as TIA Portal's "Set time" does.
+
+        The PLC keeps its clock in UTC; TIA shows it in the time zone set in the
+        CPU's properties. Pass an aware datetime, e.g.
+        ``datetime.datetime.now(datetime.timezone.utc)``.
+
+        Seen on a CPU 1211C FW V4.5.2 and a CPU 1512SP F-1 PN FW V1.8.4 in
+        TIA Portal V21 captures.
+
+        Args:
+            value: The new time; must be timezone-aware and not before 1970.
+
+        Raises:
+            ValueError: If ``value`` is naive or before 1970; nothing is sent.
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ReturnValueError: If the PLC refuses the write, e.g. for lack of access.
+        """
+        payload = clock_write_payload(value)
+        connection = self._require_connected()
+        response = await connection.send_request(FunctionCode.SET_VARIABLE, payload, integrity_tail=4)
+        parse_or_raise_for_return_value(response, "Write of the PLC time")
 
     async def request_operating_state(self, state: int) -> OperatingStateChange:
         """Send an operating-state (RUN/STOP) request and return the raw exchange.

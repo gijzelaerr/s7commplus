@@ -21,8 +21,9 @@ from typing import Any
 import pytest
 
 from s7commplus.catalog import SymbolCatalog, SymbolicTag, TagResult
-from s7commplus.cli import COMMANDS, browse, build_parser, db_read, db_write, info, main, read, state, write
+from s7commplus.cli import COMMANDS, browse, build_parser, clock, db_read, db_write, info, main, read, state, write
 from s7commplus.devices import parse_device_string
+from s7commplus.identification import PlcIdentification
 from s7commplus.cli._common import add_command, json_safe, parse_hex
 from s7commplus.client import S7CommPlusClient
 from s7commplus.protocol import ProtocolVersion
@@ -55,6 +56,7 @@ class _FakeClient:
         self.connected = False
         self.connect_kwargs: dict[str, Any] = {}
         self.real_value = 1.5
+        self.plc_time = datetime.datetime(2026, 12, 1, 11, 0, tzinfo=datetime.timezone.utc)
 
     def connect(self, *args: Any, **kwargs: Any) -> None:
         self.connected = True
@@ -85,6 +87,25 @@ class _FakeClient:
 
     def get_cpu_state(self) -> str:
         return "RUN"
+
+    def read_identification(self) -> PlcIdentification:
+        return PlcIdentification(
+            order_number="6ES7 512-1SK01-0AB0",
+            serial_number="S C-ABC123456789",
+            hardware_revision=3,
+            firmware="V1.8.4",
+            plant_designation="Line 1",
+            location="Hall 2",
+            installation_date="2026-11-26 12:31",
+            additional_information="",
+            module_name="PLC_1",
+        )
+
+    def get_plc_time(self) -> datetime.datetime:
+        return self.plc_time
+
+    def set_plc_time(self, value: datetime.datetime) -> None:
+        self.plc_time = value
 
     def peer_certificate_fingerprint(self) -> bytes:
         return bytes.fromhex("ab" * 32)
@@ -168,6 +189,7 @@ _COMMAND_ARGV: list[tuple[Any, list[str]]] = [
     (db_write, ["db-write", "1", "0", "--hex", "00"]),
     (state, ["state"]),
     (info, ["info"]),
+    (clock, ["time"]),
 ]
 
 
@@ -251,7 +273,7 @@ def test_parser_defaults() -> None:
 
 
 def test_commands_lists_the_command_modules_in_help_order() -> None:
-    assert COMMANDS == (info, browse, read, write, db_read, db_write, state)
+    assert COMMANDS == (info, browse, read, write, db_read, db_write, state, clock)
 
 
 @pytest.mark.parametrize(("module", "argv"), _COMMAND_ARGV)
@@ -801,23 +823,45 @@ def test_cli_connection_error_exits_nonzero(capsys: pytest.CaptureFixture[str]) 
     assert "error:" in capsys.readouterr().err
 
 
+def _info_line(label: str, value: str) -> str:
+    """A line of ``info``'s text output; labels are padded to the longest, "Additional information:"."""
+    return f"{label + ':':<23} {value}"
+
+
 def test_cli_info(fake_client: _FakeClient, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["info", "--host", "plc"]) == 0
-    out = capsys.readouterr().out
-    assert "Module:              CPU 1512SP F-1 PN" in out
-    assert "Article number:      6ES7 512-1SK01-0AB0" in out
-    assert "Firmware:            V1.8" in out
-    assert "CPU state:           RUN" in out
-    assert "SessionKey:          00:181B7B0847D11694" in out
-    assert "Protection level:    FULL_ACCESS (1)" in out
-    assert "TLS:                 no" in out
+    out = capsys.readouterr().out.splitlines()
+    assert _info_line("Module", "CPU 1512SP F-1 PN") in out
+    assert _info_line("Name", "PLC_1") in out
+    assert _info_line("Article number", "6ES7 512-1SK01-0AB0") in out
+    assert _info_line("Firmware", "V1.8.4") in out
+    assert _info_line("Hardware revision", "3") in out
+    assert _info_line("Serial number", "S C-ABC123456789") in out
+    assert _info_line("Plant designation", "Line 1") in out
+    assert _info_line("Location", "Hall 2") in out
+    assert _info_line("Installation date", "2026-11-26 12:31") in out
+    assert _info_line("Additional information", "") in out
+    assert _info_line("CPU state", "RUN") in out
+    assert _info_line("SessionKey", "00:181B7B0847D11694") in out
+    assert _info_line("Protection level", "FULL_ACCESS (1)") in out
+    assert _info_line("TLS", "no") in out
+
+
+def test_cli_info_falls_back_to_the_device_string(fake_client: _FakeClient, capsys: pytest.CaptureFixture[str]) -> None:
+    fake_client.read_identification = PlcIdentification  # type: ignore[method-assign]  # a PLC that refuses every read
+    assert main(["info", "--host", "plc", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["firmware"] == "V1.8" and data["order_number"] == "6ES7 512-1SK01-0AB0"
+    assert data["serial_number"] is None and data["module_name"] is None
 
 
 def test_cli_info_json(fake_client: _FakeClient, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["info", "--host", "plc", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["order_number"] == "6ES7 512-1SK01-0AB0"
-    assert data["firmware"] == "V1.8"
+    assert data["firmware"] == "V1.8.4"
+    assert data["serial_number"] == "S C-ABC123456789"
+    assert data["plant_designation"] == "Line 1" and data["location"] == "Hall 2"
     assert data["family"] == "s7-1500-sp"
     assert data["tls_certificate_sha256"] == "ab" * 32
     assert data["oms_session_version"] == 192 and data["project_oms_version"] == 2
@@ -829,3 +873,37 @@ def test_cli_info_against_the_emulator(emulator: tuple[S7CommPlusServer, int], c
     data = json.loads(capsys.readouterr().out)
     assert data["cpu_state"] in ("RUN", "STOP", "UNKNOWN")
     assert data["tls"] is False and data["session_key"] is None
+    assert data["serial_number"] == "S C-EMULATOR0001" and data["firmware"] == "V4.2.0"
+    assert data["module_name"] == "PLC_1" and data["plant_designation"] == "Plant"
+
+
+def test_cli_time(fake_client: _FakeClient, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["time", "--host", "plc"]) == 0
+    assert capsys.readouterr().out.strip() == "2026-12-01T11:00:00+00:00"
+
+
+def test_cli_time_set(fake_client: _FakeClient, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["time", "--host", "plc", "--set", "2026-12-01T12:00:00+01:00"]) == 0
+    assert fake_client.plc_time == datetime.datetime(2026, 12, 1, 11, 0, tzinfo=datetime.timezone.utc)
+    assert capsys.readouterr().out.strip() == "2026-12-01T12:00:00+01:00"
+
+
+def test_cli_time_set_now(fake_client: _FakeClient) -> None:
+    before = datetime.datetime.now(datetime.timezone.utc)
+    assert main(["time", "--host", "plc", "--set", "now"]) == 0
+    assert before <= fake_client.plc_time <= datetime.datetime.now(datetime.timezone.utc)
+
+
+@pytest.mark.parametrize("value", ["2026-12-01T12:00:00", "tomorrow"])
+def test_cli_time_set_refuses_a_time_without_offset(
+    value: str, fake_client: _FakeClient, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _exit_code(["time", "--host", "plc", "--set", value]) == 2
+    assert not fake_client.connected
+
+
+def test_cli_time_against_the_emulator(emulator: tuple[S7CommPlusServer, int], capsys: pytest.CaptureFixture[str]) -> None:
+    server, port = emulator
+    assert main(["time", "--host", "127.0.0.1", "--port", str(port), "--set", "2030-01-02T03:04:05+00:00"]) == 0
+    assert capsys.readouterr().out.strip() == "2030-01-02T03:04:05+00:00"
+    assert server.plc_time_ns == 1_893_553_445 * 1_000_000_000

@@ -37,6 +37,8 @@ READS = {
     "read_values",
     "browse",
     "get_cpu_state",
+    "read_identification",
+    "get_plc_time",
 }
 WRITES = (
     "db_write",
@@ -47,6 +49,7 @@ WRITES = (
     "write_tag",
     "write_tags",
     "set_plc_operating_state",
+    "set_plc_time",
     "download_block",
 )
 CLIENTS = (S7CommPlusClient, S7CommPlusAsyncClient)

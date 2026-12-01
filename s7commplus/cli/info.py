@@ -11,7 +11,9 @@ from ._common import EXIT_OK, Subparsers, add_command, add_connection_options, o
 
 def register(subparsers: Subparsers) -> None:
     """Add the ``info`` command."""
-    parser = add_command(subparsers, "info", "show the PLC's model, firmware, state and session")
+    parser = add_command(
+        subparsers, "info", "show the PLC's model, serial number, firmware, plant designation, state and session"
+    )
     add_connection_options(parser)
     parser.add_argument("--json", action="store_true", help="emit JSON")
     parser.set_defaults(handler=run)
@@ -32,10 +34,18 @@ def run(args: argparse.Namespace) -> int:
         device = client.device_info
         oms = client.session_oms_version
         fingerprint = client.peer_certificate_fingerprint()
+        ident = client.read_identification()
         info: dict[str, Any] = {
             "module": device.name if device else None,
-            "order_number": device.order_number if device else None,
-            "firmware": device.firmware if device else None,
+            "module_name": ident.module_name,
+            "order_number": ident.order_number or (device.order_number if device else None),
+            "firmware": ident.firmware or (device.firmware if device else None),
+            "hardware_revision": ident.hardware_revision,
+            "serial_number": ident.serial_number,
+            "plant_designation": ident.plant_designation,
+            "location": ident.location,
+            "installation_date": ident.installation_date,
+            "additional_information": ident.additional_information,
             "family": device.family if device else None,
             "device_string": device.device_string if device else None,
             "cpu_state": client.get_cpu_state(),
@@ -52,8 +62,15 @@ def run(args: argparse.Namespace) -> int:
         return EXIT_OK
     labels = {
         "module": "Module",
+        "module_name": "Name",
         "order_number": "Article number",
         "firmware": "Firmware",
+        "hardware_revision": "Hardware revision",
+        "serial_number": "Serial number",
+        "plant_designation": "Plant designation",
+        "location": "Location",
+        "installation_date": "Installation date",
+        "additional_information": "Additional information",
         "family": "Family",
         "cpu_state": "CPU state",
         "protocol_version": "Protocol version",

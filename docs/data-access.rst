@@ -335,6 +335,37 @@ The method is experimental and verified on S7-1200 and S7-1500 V2 TLS sessions o
 Comments on the fields of a system type such as ``CREF`` are not resolved, and
 V1 SessionKey sessions raise ``NotImplementedError``.
 
+Identification and clock
+------------------------
+
+``read_identification`` returns a :class:`~s7commplus.PlcIdentification` with
+what TIA Portal shows on the CPU's "General" diagnostics page: the article
+number, serial number, hardware revision, full firmware version (``"V4.5.2"``),
+plant designation, location identifier, installation date, additional
+information and the CPU's name in the TIA project. It reads the CPU's PROFINET
+I&M0 to I&M3 records and its name with one request each. A read the PLC refuses
+leaves its fields ``None``: a password-protected CPU may answer only I&M0 before
+a login.
+
+``get_plc_time`` returns the PLC clock as an aware UTC ``datetime``, and
+``set_plc_time`` sets it from an aware ``datetime``:
+
+.. code-block:: python
+
+    import datetime
+
+    ident = client.read_identification()
+    print(ident.serial_number, ident.firmware, ident.plant_designation)
+    client.set_plc_time(datetime.datetime.now(datetime.timezone.utc))
+    print(client.get_plc_time())
+
+The identification read and the clock write follow TIA Portal V21 captures of a
+CPU 1211C FW V4.5.2 and a CPU 1512SP F-1 PN FW V1.8.4; TIA follows the clock with a
+subscription, so the clock read has no capture. The identification and the clock
+read are tested on a CPU 1512SP F-1 PN FW V1.8.4, a CPU 1511-1 PN FW V2.9.9 (with and
+without TLS) and a CPU 1512SP F-1 PN FW V3.0.3 (TLS). Setting the clock is tested
+only against the emulator.
+
 CPU state and blocks
 --------------------
 

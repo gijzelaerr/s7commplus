@@ -302,6 +302,22 @@ class Ids(IntEnum):
     NATIVE_THE_WEB_SERVER_RID = 53
     NATIVE_THE_CPU_DISPLAY_RID = 54
 
+    # The PROFINET identification and maintenance (I&M) records of the CPU, read
+    # with GetVarSubStreamed from object 49 (its name is unknown). Each reply is
+    # a BLOB holding the record with its PROFINET block header (type 0x0020 to
+    # 0x0023). Source: TIA Portal V21 "Online & diagnostics" captures of a
+    # CPU 1211C FW V4.5.2 and a CPU 1512SP F-1 PN FW V1.8.4 (2026-12-01); I&M0
+    # also in captures of the same two PLCs on 2026-11-30.
+    NATIVE_THE_IM_DATA_RID = 49
+    IM0_DATA = 3753  # order number, serial number, hardware and firmware revision
+    IM1_DATA = 4063  # plant designation (tag function) and location identifier
+    IM2_DATA = 4064  # installation date
+    IM3_DATA = 4065  # additional information (descriptor)
+    # The PLC's clock on theCPUcommon (RID 50): a Timestamp, nanoseconds since
+    # 1970-01-01 UTC. TIA sets it with SetVariable and follows it with a
+    # subscription. Source: TIA Portal V21 "Set time" captures of the same two PLCs.
+    CPU_COMMON_TIME = 2421
+
     # Object attributes for EXPLORE responses
     OBJECT_VARIABLE_TYPE_NAME = 233
     # VariableTypeStructModificationTime: when a type-info object's layout last
