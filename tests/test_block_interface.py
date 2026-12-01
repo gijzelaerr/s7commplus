@@ -15,6 +15,7 @@ import base64
 import logging
 import xml.etree.ElementTree as ET
 import zlib
+from typing import Any
 
 import pytest
 
@@ -25,6 +26,8 @@ from s7commplus.block_interface import (
     BlockInterfaceError,
     Member,
     block_interface_from_explore,
+    _IdIndex,
+    _resolve_id_path,
     parse_block_interface,
     resolve_id_path,
 )
@@ -898,6 +901,61 @@ def test_resolve_id_path_needs_one_index_per_array_dimension(id_path: str, expec
         Member("grid", "Array[0..1, 0..2] of Int", 2, 2, 0x02010005, id=60),
     ]
     assert resolve_id_path(members, id_path) == expected
+
+
+_INDEXED_PATHS = ["60", "60[0]", "60[0]:51", "60:51", "51", "99", "60:99", "0", "7", "7:3", "7:9", "7:3:1", "8:3", "x", ""]
+
+
+def _indexed_members() -> tuple[list[Member], dict[str, list[Member]]]:
+    """A tree with a repeated id at the top and in a type, a nested Struct and a member typed with a type."""
+    inner = [Member("x", "Int", 1, 0, 0, id=1)]
+    members = [
+        Member("first", "Int", 1, 0, 0, id=51),
+        Member("second", "Bool", 2, 2, 0, id=51),
+        Member("arr", 'Array[0..1] of "Motor"', 3, 4, 0, id=60),
+        Member("s", "Struct", 4, 8, 0, id=7, fields=[Member("in", "Struct", 5, 8, 0, id=3, fields=inner)]),
+        Member("unnamed", "Int", 6, 12, 0),
+        Member("m", '"Motor"', 7, 14, 0, id=8),
+    ]
+    motor = [Member("speed", "Real", 1, 0, 0, id=51), Member("again", "Real", 2, 4, 0, id=51), Member("pt", "Int", 3, 8, 0, id=3)]
+    return members, {"Motor": motor}
+
+
+@pytest.mark.parametrize("id_path", _INDEXED_PATHS)
+def test_indexed_resolve_id_path_matches_the_scan(id_path: str):
+    # the index the comment resolver uses returns what the scan does, the first of a repeated id included
+    members, types = _indexed_members()
+    assert _resolve_id_path(members, id_path, types, _IdIndex()) == resolve_id_path(members, id_path, types=types)
+
+
+def test_indexed_resolve_id_path_takes_the_first_of_a_repeated_id():
+    members, types = _indexed_members()
+    find = _IdIndex()
+    assert _resolve_id_path(members, "51", types, find) == "first"
+    assert _resolve_id_path(members, "60[1]:51", types, find) == "arr[1].speed"
+    assert _resolve_id_path(members, "7:3:1", types, find) == "s.in.x"
+    assert _resolve_id_path(members, "8:3", types, find) == "m.pt"
+    assert _resolve_id_path(members, "60:99", types, find) is None
+    assert _resolve_id_path(members, "0", types, find) is None
+
+
+def test_id_index_indexes_each_member_list_once():
+    reads = 0
+
+    class CountingMember(Member):
+        def __getattribute__(self, name: str) -> Any:
+            if name == "id":
+                nonlocal reads
+                reads += 1
+            return super().__getattribute__(name)
+
+    count = 2_000
+    members = [CountingMember(f"m{i}", "Int", i, 2 * i, 0, id=i) for i in range(1, count + 1)]
+    find = _IdIndex()
+    names = [_resolve_id_path(members, str(i), None, find) for i in range(1, count + 1)]
+    assert names == [f"m{i}" for i in range(1, count + 1)]
+    # each id is read once to build the index; a scan per lookup reads about count**2 / 2 ids
+    assert reads <= 2 * count
 
 
 def test_resolve_id_path_stops_at_a_type_that_is_not_embedded():

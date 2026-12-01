@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from .blob_decompressor import PresetStream, iter_preset_streams
-from .block_interface import BlockInterface, BlockInterfaceError, Member, resolve_id_path
+from .block_interface import BlockInterface, BlockInterfaceError, Member, _IdIndex, _resolve_id_path
 from .protocol import Ids
 from .typeinfo import PROCESS_AREAS, START_OF_OBJECT, parse_object_list
 from .vlq import decode_uint64_vlq
@@ -354,6 +354,8 @@ class _Resolver:
     def __init__(self, blocks: Mapping[str, _BlockComments], max_comments: int, max_depth: int) -> None:
         self._blocks = blocks
         self._types = {name: block.interface.members for name, block in blocks.items()}
+        # Each member list indexed by id once, however many comments are looked up in it
+        self._find = _IdIndex()
         self._max_comments = max_comments
         self._max_depth = max_depth
         self._count = 0
@@ -399,7 +401,7 @@ class _Resolver:
         inherited = self._blocks[source].line_comments if source and source in self._blocks else {}
         for line_comments in (inherited, block.line_comments):
             for id_path, texts in line_comments.items():
-                if name_path := resolve_id_path(block.interface.members, id_path, types=self._types):
+                if name_path := _resolve_id_path(block.interface.members, id_path, self._types, self._find):
                     self.merge(comments, name_path, texts)
         return comments
 

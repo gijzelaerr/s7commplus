@@ -5,6 +5,7 @@ import logging
 import re
 import struct
 import sys
+from typing import Any
 from collections.abc import Callable, Generator, Iterable
 from itertools import combinations
 from unittest.mock import patch
@@ -16,7 +17,8 @@ from s7commplus.blob_decompressor import PresetStream, iter_preset_streams
 from s7commplus.blob_decompressor import compress_blob as compress_preset_blob
 from s7commplus.client import _build_explore_request
 from s7commplus.codec import encode_pvalue_blob
-from s7commplus.comments import CommentCollector, _BlockComments
+from s7commplus.block_interface import BlockInterface, Member
+from s7commplus.comments import CommentCollector, _BlockComments, _Resolver
 from s7commplus.error import S7ReturnValueError
 from s7commplus.protocol import DataType, ElementID, FunctionCode, Ids
 from s7commplus.vlq import encode_uint32_vlq, encode_uint64_vlq
@@ -441,6 +443,28 @@ def test_collector_takes_the_comments_of_a_udt_named_struct_from_the_udt():
         "DB_StructUdt.m.x": "x",
         "DB_StructUdt.a.x": "x",
     }
+
+
+def test_collector_looks_up_the_comments_of_a_large_flat_block_in_linear_time():
+    # A scan of the members for every comment reads about count**2 / 2 member ids
+    reads = 0
+
+    class CountingMember(Member):
+        def __getattribute__(self, name: str) -> Any:
+            if name == "id":
+                nonlocal reads
+                reads += 1
+            return super().__getattribute__(name)
+
+    count = 2_000
+    members: list[Member] = [CountingMember(f"m{i}", "Int", i, 2 * i, 0, id=i) for i in range(1, count + 1)]
+    block = _BlockComments(
+        BlockInterface(members=members, source=None, references=frozenset()),
+        {str(i): {"en-US": f"c{i}"} for i in range(1, count + 1)},
+    )
+    comments = _Resolver({"DB": block}, max_comments=count, max_depth=4).block("DB")
+    assert comments == {f"m{i}": {"en-US": f"c{i}"} for i in range(1, count + 1)}
+    assert reads <= 2 * count
 
 
 def test_collector_limits_how_many_comments_resolve(objects: list[ProgramObject], payloads: dict[int, bytes]):

@@ -17,7 +17,7 @@ import logging
 import re
 import xml.etree.ElementTree as ET
 import zlib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, get_args
 
@@ -601,6 +601,42 @@ def resolve_id_path(
     Returns:
         The dotted name path, or None when a segment is malformed or names no member.
     """
+    return _resolve_id_path(members, id_path, types, _first_with_id)
+
+
+def _first_with_id(members: Sequence[Member], member_id: int) -> Member | None:
+    """The first of `members` with the id `member_id`, by a scan of the list."""
+    return next((member for member in members if member.id == member_id), None)
+
+
+class _IdIndex:
+    """Finds a member by id, indexing each member list once instead of scanning it on every lookup.
+
+    A list is indexed the first time it is searched, so it must not change while the index is in use.
+    The first member with an id wins, as in :func:`_first_with_id`.
+    """
+
+    def __init__(self) -> None:
+        # Keyed by the list's identity; the list is kept with its index so that its identity is not reused
+        self._indexes: dict[int, tuple[Sequence[Member], dict[int, Member]]] = {}
+
+    def __call__(self, members: Sequence[Member], member_id: int) -> Member | None:
+        cached = self._indexes.get(id(members))
+        if cached is None:
+            index: dict[int, Member] = {}
+            for member in members:
+                index.setdefault(member.id, member)
+            cached = self._indexes[id(members)] = (members, index)
+        return cached[1].get(member_id)
+
+
+def _resolve_id_path(
+    members: Sequence[Member],
+    id_path: str,
+    types: Mapping[str, Sequence[Member]] | None,
+    find: Callable[[Sequence[Member], int], Member | None],
+) -> str | None:
+    """:func:`resolve_id_path`, finding each segment's member in a list with `find`."""
     names: list[str] = []
     for segment in id_path.split(":"):
         matched = _ID_PATH_SEGMENT.fullmatch(segment)
@@ -608,7 +644,7 @@ def resolve_id_path(
             return None
         member_id = int(matched.group(1))
         # 0 marks a member without an ID, so it names none
-        entry = next((member for member in members if member_id and member.id == member_id), None)
+        entry = find(members, member_id) if member_id else None
         if entry is None:
             return None
         prefix = _ARRAY_PREFIX.match(entry.data_type)
