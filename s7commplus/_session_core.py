@@ -832,7 +832,7 @@ class SessionCore:
         A CPU 1512SP F-1 PN on FW V1.8.4 answers CreateObject with a 20-byte
         challenge, ReturnValue 17 and no public-key fingerprint. TIA Portal V21
         then sends a SessionKey for the S7-1500 key ``00:181B7B0847D11694``,
-        which the PLC accepts (MMTEC lab capture of 2026-11-30), and so does
+        which the PLC accepts (capture of 2026-11-30), and so does
         this client. The family comes from the order number in the
         ServerSessionVersion. Only the S7-1500 is covered, since only that has
         been seen; an S7-1200 without a key id keeps failing as before.
