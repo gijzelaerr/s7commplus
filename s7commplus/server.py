@@ -790,6 +790,10 @@ class S7CommPlusServer:
                                 # reply with the return value and sends the IntegrityId after the
                                 # body, in place of the legacy zero id (#136).
                                 response = response[:-1] + encode_uint32_vlq(response_integrity_id)
+                            elif v1_after_body and func_code == FunctionCode.SET_VARIABLE and self._is_s7_1200_key():
+                                # A CPU 1211C FW V4.5.2 (key family 01) sends the return value, the
+                                # IntegrityId and a four-byte fill.
+                                response = response[:-4] + encode_uint32_vlq(response_integrity_id) + response[-4:]
                             elif v1_after_body and func_code == FunctionCode.EXPLORE:
                                 # The client keeps legacy EXPLORE payloads whole because the
                                 # IntegrityId follows the body (v1_session_key/ARCHITECTURE.md).

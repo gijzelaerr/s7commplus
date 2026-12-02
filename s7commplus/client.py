@@ -1928,7 +1928,8 @@ class S7CommPlusClient(_ClientMethods):
         ``datetime.datetime.now(datetime.timezone.utc)``.
 
         Seen on a CPU 1211C FW V4.5.2 and a CPU 1512SP F-1 PN FW V1.8.4 in
-        TIA Portal V21 captures.
+        TIA Portal V21 captures. The sync client set both clocks, and those of a
+        CPU 1511-1 PN FW V2.9.9 and a CPU 1512SP F-1 PN FW V3.0.3 (TLS).
 
         Args:
             value: The new time; must be timezone-aware and not before 1970.

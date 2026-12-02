@@ -363,8 +363,9 @@ The identification read and the clock write follow TIA Portal V21 captures of a
 CPU 1211C FW V4.5.2 and a CPU 1512SP F-1 PN FW V1.8.4; TIA follows the clock with a
 subscription, so the clock read has no capture. The identification and the clock
 read are tested on a CPU 1512SP F-1 PN FW V1.8.4, a CPU 1511-1 PN FW V2.9.9 (with and
-without TLS) and a CPU 1512SP F-1 PN FW V3.0.3 (TLS). Setting the clock is tested
-only against the emulator.
+without TLS) and a CPU 1512SP F-1 PN FW V3.0.3 (TLS), and on a CPU 1211C FW V4.5.2.
+The sync client set the clock on all four; the CPU 1211C and the V3.0.3 CPU refuse
+it before a login.
 
 CPU state and blocks
 --------------------

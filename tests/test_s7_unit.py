@@ -6,6 +6,7 @@ import hmac
 import importlib.util
 import struct
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -1977,6 +1978,7 @@ class TestS71200Subscriptions:
         [
             ("S7_1200", FunctionCode.CREATE_OBJECT, True),
             ("S7_1200", FunctionCode.SET_MULTI_VARIABLES, True),
+            ("S7_1200", FunctionCode.SET_VARIABLE, True),
             ("S7_1500", FunctionCode.SET_MULTI_VARIABLES, True),
             ("S7_1200", FunctionCode.DELETE_OBJECT, False),
             ("S7_1500", FunctionCode.CREATE_OBJECT, True),
@@ -2012,6 +2014,27 @@ class TestS71200Subscriptions:
         conn = TestPlcsimResponseLayout._connection(KeyFamily.S7_1200)
         payload = conn._response_payload(FunctionCode.SET_MULTI_VARIABLES, bytes.fromhex(reply))
         assert _write_item_errors(payload, 1) == {}
+
+    # SetVariable replies from a CPU 1211C FW V4.5.2 to a clock write: accepted (from this
+    # client and from TIA Portal V21), and refused before a login.
+    @pytest.mark.parametrize("asynchronous", [False, True])
+    def test_set_variable_response_from_an_s7_1200(self, asynchronous: bool) -> None:
+        from s7commplus.async_client import S7CommPlusAsyncClient
+        from s7commplus.codec import parse_or_raise_for_return_value
+        from s7commplus.error import S7ReturnValueError
+        from s7commplus.v1_session_key.keys import KeyFamily
+
+        conn: Any = TestPlcsimResponseLayout._connection(KeyFamily.S7_1200)
+        if asynchronous:
+            conn = S7CommPlusAsyncClient()._connection
+            conn._session_key = b"k" * 24
+            conn._protocol_version = ProtocolVersion.V1
+            conn._v1_session_key_family = KeyFamily.S7_1200
+        for reply in ("00 07 00 00 00 00", "00 58 00 00 00 00"):
+            parse_or_raise_for_return_value(conn._response_payload(FunctionCode.SET_VARIABLE, bytes.fromhex(reply)), "write")
+        refused = conn._response_payload(FunctionCode.SET_VARIABLE, bytes.fromhex("c0 88 90 b0 81 ac dd ff 9c 05 00 00 00 00"))
+        with pytest.raises(S7ReturnValueError, match="ACCESS_DENIED"):
+            parse_or_raise_for_return_value(refused, "write")
 
     @pytest.mark.parametrize("reply", ["00 00 06 00 00 00 00", "00 00 09 00 00 00 00"])
     def test_async_write_response_from_the_plc_reports_no_errors(self, reply: str) -> None:

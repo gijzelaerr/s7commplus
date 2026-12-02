@@ -192,9 +192,11 @@ def _integrity_id_follows_body(family: Optional[KeyFamily], function_code: int) 
 
     PLCSIM Advanced does so for the set-side operations (SET/CREATE/DELETE_OBJECT).
     A CPU 1215C FW V4.2 starts its CreateObject response with the return value
-    as well, and a CPU 1214C FW V4.2 its SetMultiVariables response (#136); other
-    responses keep the existing handling, which is all that has been exercised
-    on these CPUs. An S7-1500 (key family 00) does it for every write-class
+    as well, and a CPU 1214C FW V4.2 its SetMultiVariables response (#136). A
+    CPU 1211C FW V4.5.2 answers a SetVariable the same way: ``00 07 00000000``
+    for a clock write that landed, and the same layout in a TIA Portal V21
+    capture. Other S7-1200 responses keep the existing handling, which is all
+    that has been exercised on these CPUs. An S7-1500 (key family 00) does it for every write-class
     reply: a CPU 1512SP F-1 PN FW V2.6 answers a write with ``00 14 00000000``,
     ReturnValue 0 before the IntegrityId, and its CreateObject, DeleteObject
     and SetVariable replies the same way.
@@ -203,7 +205,11 @@ def _integrity_id_follows_body(family: Optional[KeyFamily], function_code: int) 
         return True
     if family == KeyFamily.S7_1500:
         return function_code in _WRITE_CLASS_FUNCTIONS
-    return family == KeyFamily.S7_1200 and function_code in (FunctionCode.CREATE_OBJECT, FunctionCode.SET_MULTI_VARIABLES)
+    return family == KeyFamily.S7_1200 and function_code in (
+        FunctionCode.CREATE_OBJECT,
+        FunctionCode.SET_MULTI_VARIABLES,
+        FunctionCode.SET_VARIABLE,
+    )
 
 
 def _strip_response_integrity_id(function_code: int, payload: bytes, session_key_active: bool, legacy_s7_1500: bool) -> bytes:
