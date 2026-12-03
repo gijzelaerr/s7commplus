@@ -1768,6 +1768,25 @@ class TestLegitimationOutcomes:
         with pytest.raises(S7AuthenticationError, match="wrong password"):
             _check_v1_legitimation_response(b"", raw)
 
+    @pytest.mark.parametrize("integrity_id_first", [False, True])
+    def test_composite_wrong_password_without_failure_flag_raises(self, integrity_id_first: bool) -> None:
+        """What a CPU 1512C-1 PN FW V2.9 answers to a wrong password without TLS (#34)."""
+        from s7commplus.connection import _check_v1_legitimation_response
+        from s7commplus.error import S7AuthenticationError
+
+        refused = encode_uint64_vlq(0x2605990006A50016) + b"\x00" * 4
+        payload, raw = (refused, encode_uint32_vlq(5) + refused) if integrity_id_first else (b"", refused)
+        with pytest.raises(S7AuthenticationError, match="wrong password"):
+            _check_v1_legitimation_response(payload, raw)
+
+    def test_composite_level_outcome_is_accepted(self) -> None:
+        """What the same CPU answers to the right password (#34): legitimated for level 2."""
+        from s7commplus.connection import _check_v1_legitimation_response
+
+        accepted = encode_uint64_vlq(0x2605800006530019) + b"\x00" * 4
+        _check_v1_legitimation_response(accepted, encode_uint32_vlq(5) + accepted)
+        _check_v1_legitimation_response(b"", accepted)
+
     def test_other_negative_failure_raises_connection_error(self) -> None:
         from s7commplus.connection import _check_v1_legitimation_response
         from s7commplus.error import S7ConnectionError

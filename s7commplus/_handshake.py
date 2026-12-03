@@ -611,7 +611,14 @@ def _check_v1_legitimation_response(payload: bytes, raw_payload: Optional[bytes]
     send the return value first, so the stripped bytes can start inside it.
     ``raw_payload`` is the response before stripping.
 
-    Two readings are checked, in two passes:
+    A composite that names the wrong password (generic SESSION_DELEGITIMATED with
+    the delegitimated code; the failure flag can be clear) raises from either position: an
+    IntegrityId has 32 bits and the generic category sits above those, so the value
+    can only be a return value. A CPU 1512C-1 PN FW V2.9 refuses a wrong password
+    with ``0x2605990006A50016`` and accepts the right one with
+    ``0x2605800006530019`` (#34).
+
+    Otherwise two readings are checked, in two passes:
 
     1. Any reading decoding to a negative value is a rejection — an
        IntegrityId never decodes as negative, so a negative is always the
@@ -635,6 +642,15 @@ def _check_v1_legitimation_response(payload: bytes, raw_payload: Optional[bytes]
         signed = return_value if return_value < (1 << 63) else return_value - (1 << 64)
         if candidate is payload:
             payload_reading = (signed, return_value)
+        decoded = ReturnValue.from_int(return_value)
+        if (
+            decoded.source == ErrorSource.OMS
+            and decoded.generic == GenericError.SESSION_DELEGITIMATED
+            and decoded.code in _LEGITIMATION_REJECTED
+        ):
+            raise S7AuthenticationError(
+                f"Post-auth legitimation rejected by PLC (wrong password): return_value=0x{return_value:X}"
+            )
         if signed < 0:
             # Pass 1: a negative reading is always the return value, in either
             # reading position, and always a rejection.
