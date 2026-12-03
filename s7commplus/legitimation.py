@@ -7,6 +7,7 @@ Supports two authentication modes:
 Firmware version determines which mode is used:
 - S7-1500: FW >= 3.1 = new, FW 2.9-3.0 = legacy
 - S7-1200: FW >= 4.7 = new, FW 4.3-4.6 = legacy
+- SINUMERIK ONE ("6FC5 5..."): as S7-1500 (not confirmed on a device)
 - S7-PLCSIM Advanced reports its own version, not the project CPU's
   ("1;6ES7 SIM-01500-APLC;S4.1" on V8.0), so it uses new
 
@@ -31,6 +32,10 @@ logger = logging.getLogger(__name__)
 # three digits. The lookahead keeps overlapping candidates ("1712" holds "171"
 # and "712"), so the last one found is the one the reference's greedy `[^;]*` picks.
 _MODEL_NUMBER = re.compile(r"(?=[17]\s*(\d{3}))")
+# A SINUMERIK ONE order number ("6FC5 518-4FP00-5AB1"). Its model number follows
+# "6FC5", so _MODEL_NUMBER does not find it. Only 5xx is read: the one device seen is
+# an NCU with an S7-1500 PLC, and other 6FC5 numbers are not known to be S7CommPlus.
+_SINUMERIK_MODEL_NUMBER = re.compile(r"6FC5\s*5\d{2}", re.IGNORECASE)
 # The minor version is bounded so that int() never sees an arbitrarily long digit
 # string from the PLC (Python refuses more than 4300 digits with a ValueError).
 _FIRMWARE = re.compile(r"[VS](\d{1,2})\.(\d{1,4})", re.IGNORECASE)
@@ -46,6 +51,7 @@ def _parse_paom_string(version_string: str) -> Optional[tuple[str, int]]:
     ```python
     _parse_paom_string("1;6ES7 512-1CK01-0AB0;V2.9")  # ("5", 209)
     _parse_paom_string("1;6ES7 SIM-01500-APLC;S4.1")  # ("5", 401), PLCSIM Advanced
+    _parse_paom_string("1;6FC5 518-4FP00-5AB1;V3.1")  # ("5", 301), SINUMERIK ONE NCU
     ```
 
     The reference does this with one case-insensitive pattern over the whole string,
@@ -57,6 +63,10 @@ def _parse_paom_string(version_string: str) -> Optional[tuple[str, int]]:
     `.` stops at a newline after the model number, but its `[^;]*` and `$` let one
     through elsewhere).
 
+    A SINUMERIK ONE order number, which the reference does not read, counts as an
+    S7-1500. The device string above is the one reported in #266; which exchange that
+    NCU accepts has not been confirmed on a device.
+
     :param version_string: PAOM string from `extract_session_version_string`.
     :return: The series digit and firmware number, or None when either is unreadable.
 
@@ -67,13 +77,19 @@ def _parse_paom_string(version_string: str) -> Optional[tuple[str, int]]:
     if len(fields) < 3 or "\n" in version_string:
         return None
 
-    models = _MODEL_NUMBER.findall(fields[1])
     firmware = _FIRMWARE.fullmatch(fields[-1])
-    if not models or firmware is None:
+    if firmware is None:
         return None
+    if _SINUMERIK_MODEL_NUMBER.match(fields[1]):
+        series = "5"
+    else:
+        models = _MODEL_NUMBER.findall(fields[1])
+        if not models:
+            return None
+        series = models[-1][0]
 
     major, minor = firmware.groups()
-    return models[-1][0], int(major) * 100 + int(minor)
+    return series, int(major) * 100 + int(minor)
 
 
 def extract_session_version_string(raw: bytes) -> Optional[str]:

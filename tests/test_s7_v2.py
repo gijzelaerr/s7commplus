@@ -351,6 +351,8 @@ class TestParsePaomString:
             ("1;6ES7 672-7FC01-0YA0;V21.9", ("6", 2109)),  # S7-1507SF
             ("1;6ES7 212-1HG50-0XB0;V1.0", ("2", 100)),  # S7-1200 G2
             ("1;6ES7 SIM-01500-APLC;S4.1", ("5", 401)),  # PLCSIM Advanced V8.0
+            ("1;6FC5 518-4FP00-5AB1;V3.1", ("5", 301)),  # SINUMERIK ONE NCU (#266)
+            ("1;6fc5518-4fp00-5ab1;v3.1", ("5", 301)),
             ("1;6es7 511-1ak02-0ab0;v3.1", ("5", 301)),  # the reference ignores case
             ("1;6ES7  512-1CK01-0AB0;V2.9", ("5", 209)),  # two spaces: tolerated here only
             ("1;6ES7 512-1CK01-0AB0;x;V2.9", ("5", 209)),  # the firmware is the last field
@@ -389,6 +391,9 @@ class TestParsePaomString:
             "1;6ES7 512-1CK01-0AB0;V2.9 ",
             "1;6ES2 512-1CK01-0AB0;V2.9",  # no 1 or 7 in front of the model number
             "1;6ES7 SIM-0AB0;V2.9",  # no model number at all
+            "1;6FC5 371-0AA30-0AA0;V3.1",  # a 6FC5 order number other than 5xx
+            "1;6FC5 518-4FP00-5AB1;",  # SINUMERIK ONE without a firmware
+            "1;X 6FC5 518-4FP00-5AB1;V3.1",  # 6FC5 not at the start of the order number
             "1;X;7 511;V3.1",  # a model number outside the order number field
         ],
     )
@@ -483,6 +488,10 @@ class TestDecideLegitimationMode:
             ("1;6ES7 513-1AL02-0AB0;V3.0", LegitimationType.LEGACY),
             ("1;6ES7 516-3AN02-0AB0;V3.1", LegitimationType.NEW),
             ("1;6ES7 SIM-01500-APLC;S4.1", LegitimationType.NEW),  # PLCSIM Advanced V8.0 (captured)
+            # SINUMERIK ONE follows the S7-1500 firmware limits (#266).
+            ("1;6FC5 518-4FP00-5AB1;V2.8", None),
+            ("1;6FC5 518-4FP00-5AB1;V3.0", LegitimationType.LEGACY),
+            ("1;6FC5 518-4FP00-5AB1;V3.1", LegitimationType.NEW),
             # S7-1200: none below V4.3, legacy up to V4.6, new from V4.7.
             ("1;6ES7 217-1AG40-0XB0 ;V4.2", None),
             ("1;6ES7 217-1AG40-0XB0 ;V4.3", LegitimationType.LEGACY),
