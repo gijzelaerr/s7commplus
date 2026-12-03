@@ -302,7 +302,8 @@ def datatype_size(code: int, *, string_len: int = 0) -> int:
     """Element byte stride for a software datatype.
 
     ``string_len`` is the array offset-info's ``unspecified1`` and is only used
-    for STRING / WSTRING (whose stride is ``string_len + 2``).
+    for STRING (whose stride is ``string_len + 2``) and WSTRING (twice that: its
+    characters and its two length fields are 16 bits wide).
     """
     if code in _SIZE_1:
         return 1
@@ -318,8 +319,10 @@ def datatype_size(code: int, *, string_len: int = 0) -> int:
         return 6
     if code in (Softdatatype.ANY, Softdatatype.REMOTE):
         return 10
-    if code in (Softdatatype.STRING, Softdatatype.WSTRING):
+    if code == Softdatatype.STRING:
         return string_len + 2
+    if code == Softdatatype.WSTRING:
+        return 2 * (string_len + 2)
     return 0
 
 

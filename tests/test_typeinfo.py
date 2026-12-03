@@ -96,8 +96,12 @@ class TestDatatypeSize:
         assert ti.datatype_size(int(ti.Softdatatype.DTL)) == 12
 
     def test_string_uses_unspecified_length(self) -> None:
-        # STRING/WSTRING stride comes from the array offset-info's first unspecified field + 2.
+        # The STRING stride is the array offset-info's first unspecified field + 2.
         assert ti.datatype_size(int(ti.Softdatatype.STRING), string_len=10) == 12
+
+    def test_wstring_elements_are_sixteen_bits_wide(self) -> None:
+        # Array[0..1] of WString[4] with standard access on a CPU 1512SP F-1 PN: elements 12 bytes apart.
+        assert ti.datatype_size(int(ti.Softdatatype.WSTRING), string_len=4) == 12
 
     def test_unknown_is_zero(self) -> None:
         assert ti.datatype_size(0) == 0
@@ -438,6 +442,19 @@ class TestTreeBuilder:
         assert [v.opt_address for v in infos] == [20, 22, 24]  # base + i*2 (INT stride)
         assert all(v.symbol_crc == 0x12345678 for v in infos)
         assert all(v.array_dimensions == ((0, 3),) for v in infos)
+
+    def test_wstring_array_offsets(self) -> None:
+        root = _root("DB41", 0x8A0E0029, 0x100)
+        offset_info = ti.OffsetInfo(
+            code=10, opt_addr=20, nonopt_addr=106, unspecified1=4, array_element_count=2, array_lower_bound=0, is_1dim=True
+        )
+        type_obj = ti.PObject(
+            relation_id=0x100,
+            vartype_list=[_vte(9, ti.Softdatatype.WSTRING, offset_info)],
+            varname_list=["WStrArr"],
+        )
+        ti.build_tree([root], [type_obj])
+        assert [v.nonopt_address for v in ti.build_flat_list([root])] == [106, 118]
 
     def test_struct_array_inserts_extra_one(self) -> None:
         root = _root("DB1", 0x8A0E0001, 0x100)
