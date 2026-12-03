@@ -582,6 +582,57 @@ def _session_version_with_device_string(device_string: str) -> bytes:
     )
 
 
+class TestAuthenticateOnSinumerikOne:
+    """`authenticate()` on a SINUMERIK ONE device string takes the new exchange in both clients (#266).
+
+    It used to raise "PLC firmware version does not support legitimation", because
+    the device string's order number starts with 6FC5 instead of 6ES7.
+    """
+
+    CHALLENGE = bytes(range(20))
+    OMS_SECRET = bytes(range(32, 64))
+
+    def _expected_response(self) -> bytes:
+        return build_new_response("secret", self.CHALLENGE, self.OMS_SECRET)
+
+    def test_sync(self) -> None:
+        conn = S7CommPlusConnection("127.0.0.1")
+        conn._connected = True
+        conn._tls_active = True
+        conn._protection_level = AccessLevel.NO_ACCESS
+        conn._oms_secret = self.OMS_SECRET
+        conn._server_session_version = _session_version_with_device_string("1;6FC5 518-4FP00-5AB1;V3.1")
+        conn._get_legitimation_challenge = MagicMock(return_value=self.CHALLENGE)
+        conn._send_legitimation_new = MagicMock()
+        conn._send_legitimation_legacy = MagicMock()
+        conn._get_effective_protection_level = MagicMock(return_value=AccessLevel.FULL_ACCESS)
+
+        conn.authenticate("secret")
+
+        conn._send_legitimation_new.assert_called_once_with(self._expected_response())
+        conn._send_legitimation_legacy.assert_not_called()
+        assert conn._protection_level == AccessLevel.FULL_ACCESS
+
+    @pytest.mark.asyncio
+    async def test_async(self) -> None:
+        client = S7CommPlusAsyncClient()
+        client._connection._connected = True
+        client._connection._tls_active = True
+        client._connection._protection_level = AccessLevel.NO_ACCESS
+        client._connection._oms_secret = self.OMS_SECRET
+        client._connection._server_session_version = _session_version_with_device_string("1;6FC5 518-4FP00-5AB1;V3.1")
+        client._connection._get_legitimation_challenge = AsyncMock(return_value=self.CHALLENGE)
+        client._connection._send_legitimation_new = AsyncMock()
+        client._connection._send_legitimation_legacy = AsyncMock()
+        client._connection._get_effective_protection_level = AsyncMock(return_value=AccessLevel.FULL_ACCESS)
+
+        await client.authenticate("secret")
+
+        client._connection._send_legitimation_new.assert_awaited_once_with(self._expected_response())
+        client._connection._send_legitimation_legacy.assert_not_awaited()
+        assert client._connection._protection_level == AccessLevel.FULL_ACCESS
+
+
 class TestLegitimationResponseCheck:
     """The SetVariable reply to a TLS legitimation names a wrong password as such."""
 
