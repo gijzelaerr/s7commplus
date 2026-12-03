@@ -25,6 +25,7 @@ from s7commplus.connection import S7CommPlusConnection
 from s7commplus.error import S7ConnectionError
 from s7commplus.protocol import ProtocolVersion
 from s7commplus.v1_session_key.keys import KeyFamily
+from s7commplus.vlq import encode_uint64_vlq
 
 GOLDEN = Path(__file__).parent / "fixtures" / "legitimation_golden.json"
 
@@ -40,6 +41,8 @@ SHORT_CHALLENGE_REPLY = b"\x00\x00\x10\x02\x05" + CHALLENGE[:5] + b"\x00"
 SET_OK = b"\x00\x00"
 # A negative return value: the item error the S7-1500 sent in #193.
 SET_REFUSED = bytes.fromhex("c082b19080c5edfffe00")
+# What a CPU 1512C-1 PN FW V2.9 answers to a wrong password without TLS (#34): 0x2605990006A50016.
+SET_WRONG_PASSWORD = encode_uint64_vlq(0x2605990006A50016) + bytes(1)
 
 
 def _level_reply(level: int) -> bytes:
@@ -81,6 +84,7 @@ POST_AUTH_CASES: dict[str, tuple[KeyFamily, bool, list[Any]]] = {
     "s7_1500-short_challenge": (KeyFamily.S7_1500, True, [SHORT_CHALLENGE_REPLY]),
     "s7_1500-no_session_key": (KeyFamily.S7_1500, False, [CHALLENGE_REPLY]),
     "s7_1500-refused": (KeyFamily.S7_1500, True, [CHALLENGE_REPLY, SET_REFUSED]),
+    "s7_1500-wrong_password": (KeyFamily.S7_1500, True, [CHALLENGE_REPLY, SET_WRONG_PASSWORD]),
 }
 
 
