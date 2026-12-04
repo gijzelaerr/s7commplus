@@ -1,6 +1,76 @@
 CHANGES
 =======
 
+0.9.0 (2026-12-04)
+------------------
+
+Comments, identification and the PLC clock. `get_comments()` reads the
+comments typed in TIA Portal by the names `browse()` returns, in every
+language the project has. `s7commplus info` and `read_identification()` show
+what TIA's "Online & diagnostics" shows, and the clock can be read and set.
+Several fixes come from a lab of real PLCs and a ground-truth project imported
+into TIA Portal V21.
+
+### Upgrading from 0.8.1
+
+Most applications need no changes. Check the following if you use them:
+
+* `BlockInterface.kind` is typed `str | None` instead of `SourceKind | None`.
+  Its values are unchanged, and `SourceKind` still lists the kinds recognized.
+  Code that passes `kind` where a `SourceKind` is expected needs a check
+  against `get_args(SourceKind)` or a `cast` (#237).
+* On a V1 SessionKey session without TLS, a wrong password that the PLC
+  refuses with the failure flag clear now raises `S7AuthenticationError`. It
+  used to connect without the access the password should give (#34, #267).
+
+### New features
+
+* `Client.get_comments()` and `AsyncClient.get_comments()` (experimental)
+  return the TIA Portal comments of every data block and process area as a
+  `Comments` mapping, keyed by the names `browse()` returns. `Comments.find()`
+  falls back to the comment of the array or field a variable belongs to, and
+  `Comments.languages()` returns the text in each language. Not supported on
+  V1 SessionKey sessions (#237). Comments resolve in linear time, also for
+  large flat data blocks (#261, #263).
+* Also from #237: `blob_decompressor.compress_blob()`,
+  `BlockInterface.from_streams()`, `BlockInterface.from_tag_xml()`,
+  `Member.typed_block`, `Server.add_explore_document()`,
+  `typeinfo.PROCESS_AREAS` and `codec.encode_pvalue_sparse_blobs()`.
+* `s7commplus info` prints the PLC's module, article number, firmware, CPU
+  state, protocol, TLS, SessionKey, protection level and OMS versions, also as
+  `--json`. `Client.device_info`, `Client.session_key_fingerprint` (also on
+  `AsyncClient`), `DeviceInfo` and `parse_device_string` give the same in code
+  (#260).
+* `read_identification()` on both clients returns `PlcIdentification`: serial
+  number, full firmware version, hardware revision, plant designation,
+  location, installation date, additional information and module name.
+  `s7commplus info` shows these too (#262).
+* `get_plc_time()` and `set_plc_time()` on both clients, and an
+  `s7commplus time` command that reads the clock or sets it with `--set`.
+  `auto_reconnect` also retries `read_identification` and `get_plc_time`
+  (#262).
+* Password legitimation over TLS picks a mode for SINUMERIK ONE order numbers
+  (`6FC5 5xx`), treated as an S7-1500. Not confirmed on a device (#266, #268).
+
+### Bug fixes and hardening
+
+* S7-1500 CPUs that advertise no SessionKey (seen on FW V1.8.4) connect without
+  TLS. The client probes the bundled S7-1500 keys, as TIA Portal does (#258).
+* `read_alarms()` works on S7-1500 CPUs with FW V1.8, which send alarm
+  associated values as type-safe BLOBs with flags 0x83 (#259).
+* A SetVariable that an S7-1200 without TLS accepted, such as
+  `set_plc_time()`, is no longer reported as refused (#265).
+* `browse()` reports the right offsets for the elements of an array of
+  WSTRING. They were too close together, as if it were an array of STRING
+  (#269).
+* A CreateObject status such as `SESSION_PRE_LEGITIMIZED` is logged at INFO,
+  not as a warning (#260).
+
+### Documentation
+
+* A "Comments" section in the data access guide shows `get_comments()` and how
+  `Comments.find()` falls back (#237).
+
 0.8.1 (2026-11-30)
 ------------------
 
