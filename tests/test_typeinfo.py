@@ -470,6 +470,8 @@ class TestTreeBuilder:
                         nonopt_addr=0,
                         array_element_count=2,
                         array_lower_bound=0,
+                        nonopt_struct_size=8,
+                        opt_struct_size=8,
                         relation_id=0x300,
                         has_relation=True,
                         is_1dim=True,
@@ -582,7 +584,7 @@ class TestMDimArrays:
         ]
 
     def test_struct_mdim_array_inserts_extra_one(self) -> None:
-        # ARRAY[0..1, 0..1] of <struct> — StructArray nodes insert ".1" and stride by TComSize.
+        # ARRAY[0..1, 0..1] of <struct> — StructArray nodes insert ".1" and stride by opt_struct_size.
         root = _root("DB1", 0x8A0E0001, 0x100)
         outer = ti.PObject(
             relation_id=0x100,
@@ -597,6 +599,8 @@ class TestMDimArrays:
                         array_element_count=4,
                         mdim_element_count=[2, 2, 0, 0, 0, 0],
                         mdim_lower_bounds=[0, 0, 0, 0, 0, 0],
+                        nonopt_struct_size=8,
+                        opt_struct_size=8,
                         relation_id=0x300,
                         has_relation=True,
                         is_mdim=True,
@@ -625,7 +629,7 @@ class TestMDimArrays:
             "8A0E0001.7.2.1.2",
             "8A0E0001.7.3.1.2",
         ]
-        assert [v.opt_address for v in infos] == [0, 8, 16, 24]  # (n-1) * TComSize
+        assert [v.opt_address for v in infos] == [0, 8, 16, 24]  # (n-1) * opt_struct_size
 
 
 class TestExtractTypeInfoObjects:
@@ -735,6 +739,162 @@ class TestCapturedSystemTypes:
             "DB_SysTypeArrays.aUaMask[2]": (ti.Softdatatype.OPC_UA_LOCALIZEDTEXTENCODINGMASK, 44, "8A0E0053.E.2", ((0, 3),)),
             "DB_SysTypeArrays.aUaLen[0]": (ti.Softdatatype.OPC_UA_BYTESTRINGACTUALLENGTH, 20, "8A0E0053.F.0", ((0, 2),)),
             "DB_SysTypeArrays.aUaLen[1]": (ti.Softdatatype.OPC_UA_BYTESTRINGACTUALLENGTH, 24, "8A0E0053.F.1", ((0, 2),)),
+        }
+
+
+class TestCapturedStructArrays:
+    """EXPLORE of the OMS type-info container from an S7-1500 (6ES7 512-1CK01-0AB0, FW V2.9).
+
+    Cut to the type objects of the arrays of structs in two optimized DBs of s7-ground-truth:
+    0x92000069 is ``GT_Array_Opt`` (DB105) with ``FlagArr : Array[0..2] of Struct { Flag : Bool }``,
+    ``FlagWordArr : Array[0..2] of Struct { Flag : Bool; Code : Word }`` and
+    ``FlagMatrix : Array[0..1, 0..2] of Struct { Flag : Bool; Tag : Byte }``; 0x9200006B is ``GT_Struct_Opt``
+    (DB107) with ``Strided``, a UDT (0x9100000F) of ``Flags : Array[0..2] of Struct { Flag : Bool }``,
+    ``Grid : Array[0..1, 0..2] of Struct { Flag : Bool }`` and ``After : Int``. A struct of one Bool takes
+    one byte in an optimized array (``opt_struct_size`` 1) but has a TI_TComSize of 2. The bytes around the
+    container's children are unchanged; its other children, the types of the DBs' other members, are left out.
+    """
+
+    REPLY = bytes.fromhex(
+        "00000000c98176a10000021984163000a38169001500a192040069837f2000a38169001500a38308000c80000003a383"
+        "14000400a384110005fff9c98c9583e0aca8a38b5e000402a38b5f000800a384630017000006068c070004028c080004"
+        "028c0900040200a3831a00058cbbc3d4eeceb6e118a3831c000b0001a3831d000400ab002402000080090000006ed25d"
+        "87281a8000000000000a0000001cb1806c021a8000010001000000ac000b04466c61670003546167000000a2a1910200"
+        "0f837f2000a38169001500a38308000c80000003a38314000400a384110005a5e1ec9fcfa287ca99a38b5e000402a38b"
+        "5f000800a384630017000006068c070004028c080004018c0900040100a3831a00058cbbc3d2a2e7d7d0d8a3831c000b"
+        "0001a3831d000400ab001402000080090000006ed25d87281a8000000000000000ac000604466c6167000000a2a19101"
+        "000f837f2000a38169001500a38308000c80000003a38314000400a384110005a5e1ec9fcfa287ca99a38b5e000402a3"
+        "8b5f000800a384630017000006068c070004028c080004018c0900040100a3831a00058cbbc3d2a2e7d7d0d8a3831c00"
+        "0b0001a3831d000400ab001402000080090000006ed25d87281a8000000000000000ac000604466c6167000000a2a192"
+        "020069837f2000a38169001500a38308000c80000003a38314000400a384110005fff9c98c9583e0aca8a38b5e000402"
+        "a38b5f000800a384630017000006068c070004028c080004018c0900040100a3831a00058cbbc3d4eeceb6e118a3831c"
+        "000b0001a3831d000400ab001402000080090000006ed25d87281a8000000000000000ac000604466c6167000000a2a1"
+        "92030069837f2000a38169001500a38308000c80000003a38314000400a384110005fff9c98c9583e0aca8a38b5e0004"
+        "04a38b5f000800a384630017000006068c070004048c080004048c0900040400a3831a00058cbbc3d4eeceb6e118a383"
+        "1c000b0001a3831d000400ab002402000080090000006ed25d87281a8000000002000a00000099b544ff041a80000200"
+        "00000000ac000c04466c61670004436f6465000000a2a19100000f837f2000a38169001500a38308000c80000003a383"
+        "14000400a384110005a5e1ec9fcfa287ca99a38b5e000414a38b5f000800a384630017000006068c070004148c080004"
+        "0c8c0900040c00a3831a00058cbbc3d2a2e7d7d0d8a3831c000b0001a3831d000400ab00bc02000080090000009ece33"
+        "d6116a8000000000000200000000000000000000000300000002000000010000000f00019118223a3144593a31a46a3a"
+        "31000000000a000000c4c4711f117a800000000000050000000600000000000000060000000000000000000000000000"
+        "0000000000000000000000000003000000020000000000000000000000000000000000000002000000010000000f0002"
+        "91381c3a31b0593a31106b3a31000000000b0000002941c5f2051a8000120000000000ac001405466c61677300044772"
+        "696400054166746572000000a2a192000069837f2000a38169001500a38308000c80000003a38314000400a384110005"
+        "fff9c98c9583e0aca8a38b5e00048150a38b5f000801a384630017000006068c070004008c080004008c090004825c00"
+        "a3831a00058cbbc3d4eeceb6e118a3831c000b0001a3831d000400ab00b402000080090000009c2c54ad05aac0000000"
+        "0000600000000000000000000000050000000a00000036fc7f5804aac000000000006a0000000a000000050000000300"
+        "00000b0000005f9473cb08aac000000000000400000010000000feffffff050000000c0000001365a23e07bac0000000"
+        "000018000000240000000000000006000000010000000100000000000000000000000000000000000000030000000200"
+        "00000000000000000000000000000000000000d00d000000ac85008534bac00000000000940000003c00000000000000"
+        "080000000000000000000000000000000000000000000000000000000200000002000000020000000000000000000000"
+        "000000000e000000a1f8002502aac000000000009c0000004400000000000000040000000f0000002a000e4403aac000"
+        "00000000a00000004800000000000000040000001000000084548fce13aac00008000a00a40000004c00000001000000"
+        "0300000011000000314d1a983eaac00004000c00700000006a000000000000000200000000b81200000032d572440baa"
+        "c000000000003000000082000000000000000200000013000000b508be1811dac00000000000380000008a0000000000"
+        "000002000000080000000800000069000192582d3a31000000000000000000000000140000008293c9ea11dac0000000"
+        "0000480000009a00000001000000020000000a0000000c0000000d00009158293a31e4673a31f07c3a31000000001500"
+        "00004ebe6a7828aac00000000000c2000000ae000000000000000a00000000c81600000099e7dd4128bac00000000000"
+        "d2000000b000000000000000060000000000000000000000000000000000000000000000000000000300000002000000"
+        "00000000000000000000000000000000170000000fb3d18311dac00000000000e2000000b20000000000000003000000"
+        "020000000100000069000292382c3a31000000000000000000000000180000006d8d54e211dac0000000000088000000"
+        "b80000000000000003000000040000000400000069000392982e3a31000000000000000000000000006c190000004dd2"
+        "9bcd11eac00000000000e5000000c4000000000000000600000000000000000000000000000000000000000000000000"
+        "0000030000000200000000000000000000000000000000000000020000000200000069000492081b3a31000000000000"
+        "0000000000000000ac00a506496e744172720007576f726441727200075265616c417272000a44496e744d6174726978"
+        "00075553496e743344000742797465417272000743686172417272000653747241727200075753747241727200075469"
+        "6d65417272000953747275637441727200065564744172720007426f6f6c417272000a426f6f6c4d6174726978000746"
+        "6c6167417272000b466c6167576f7264417272000a466c61674d6174726978000000a2a19200006b837f2000a3816900"
+        "1500a38308000c80000003a38314000400a384110005b6c4cebc95d6f1bb67a38b5e000478a38b5f000801a384630017"
+        "000006068c070004008c080004008c090004816400a3831a00058cbbc3d4f0829ecae0a3831c000b0001a3831d000400"
+        "ab00c402000080090000003503bdaf11cac0000000000004000000000000006b000192387a3a31000000000000000000"
+        "0000000a0000008f8ca5d611cac000000000001c000000160000000d00009158293a31f07c3a3100000000000000000b"
+        "0000006857faad11cac0000000000028000000200000000e00009148563a311c7d3a3100000000000000000c0000006f"
+        "b4c83611cac000000000005c000000500000006b000492b8663a310000000000000000000000000d0000003f42938a28"
+        "8ac0007c006200002c0e0000009f3b91a511cac0000000000070000000640000000f000091e8593a31a87d3a31000000"
+        "00000000000000ac0030054f757465720005506f696e74000653616d706c6500054d6978656400084c617374466c6167"
+        "000753747269646564000000a2a200000000"
+    )
+
+    # The data bytes of a whole read of each member on that PLC (after the packed-struct header), and the
+    # member's opt_addr in its DB's type object: where each element sits in the packed data.
+    WHOLE_READS = {
+        "GT_Array_Opt.FlagArr": (226, bytes.fromhex("010001")),
+        "GT_Array_Opt.FlagMatrix": (229, bytes.fromhex("011101120013002100220023")),
+        "GT_Struct_Opt.Strided": (112, bytes.fromhex("7777010001010100000000")),
+    }
+
+    def test_optimized_struct_array_elements_are_opt_struct_size_apart(self) -> None:
+        roots = [_root("GT_Array_Opt", 0x8A0E0069, 0x92000069), _root("GT_Struct_Opt", 0x8A0E006B, 0x9200006B)]
+        ti.build_tree(roots, ti.extract_type_info_objects(self.REPLY))
+        infos = {
+            v.name: v for v in ti.build_flat_list(roots) if v.name.startswith(("GT_Array_Opt.Flag", "GT_Struct_Opt.Strided."))
+        }
+        assert {name: v.opt_address for name, v in infos.items()} == {
+            "GT_Array_Opt.FlagArr[0].Flag": 226,
+            "GT_Array_Opt.FlagArr[1].Flag": 227,
+            "GT_Array_Opt.FlagArr[2].Flag": 228,
+            "GT_Array_Opt.FlagWordArr[0].Flag": 138,
+            "GT_Array_Opt.FlagWordArr[0].Code": 136,
+            "GT_Array_Opt.FlagWordArr[1].Flag": 142,
+            "GT_Array_Opt.FlagWordArr[1].Code": 140,
+            "GT_Array_Opt.FlagWordArr[2].Flag": 146,
+            "GT_Array_Opt.FlagWordArr[2].Code": 144,
+            "GT_Array_Opt.FlagMatrix[0,0].Flag": 229,
+            "GT_Array_Opt.FlagMatrix[0,0].Tag": 230,
+            "GT_Array_Opt.FlagMatrix[0,1].Flag": 231,
+            "GT_Array_Opt.FlagMatrix[0,1].Tag": 232,
+            "GT_Array_Opt.FlagMatrix[0,2].Flag": 233,
+            "GT_Array_Opt.FlagMatrix[0,2].Tag": 234,
+            "GT_Array_Opt.FlagMatrix[1,0].Flag": 235,
+            "GT_Array_Opt.FlagMatrix[1,0].Tag": 236,
+            "GT_Array_Opt.FlagMatrix[1,1].Flag": 237,
+            "GT_Array_Opt.FlagMatrix[1,1].Tag": 238,
+            "GT_Array_Opt.FlagMatrix[1,2].Flag": 239,
+            "GT_Array_Opt.FlagMatrix[1,2].Tag": 240,
+            "GT_Struct_Opt.Strided.Flags[0].Flag": 114,
+            "GT_Struct_Opt.Strided.Flags[1].Flag": 115,
+            "GT_Struct_Opt.Strided.Flags[2].Flag": 116,
+            "GT_Struct_Opt.Strided.Grid[0,0].Flag": 117,
+            "GT_Struct_Opt.Strided.Grid[0,1].Flag": 118,
+            "GT_Struct_Opt.Strided.Grid[0,2].Flag": 119,
+            "GT_Struct_Opt.Strided.Grid[1,0].Flag": 120,
+            "GT_Struct_Opt.Strided.Grid[1,1].Flag": 121,
+            "GT_Struct_Opt.Strided.Grid[1,2].Flag": 122,
+            "GT_Struct_Opt.Strided.After": 112,
+        }
+        values = {}
+        for name, v in infos.items():
+            member = next((m for m in self.WHOLE_READS if name.startswith(m)), None)
+            if member is not None:
+                base, data = self.WHOLE_READS[member]
+                size = 2 if v.softdatatype == ti.Softdatatype.INT else 1
+                values[name] = int.from_bytes(data[v.opt_address - base : v.opt_address - base + size], "big")
+        assert values == {
+            "GT_Array_Opt.FlagArr[0].Flag": 1,
+            "GT_Array_Opt.FlagArr[1].Flag": 0,
+            "GT_Array_Opt.FlagArr[2].Flag": 1,
+            "GT_Array_Opt.FlagMatrix[0,0].Flag": 1,
+            "GT_Array_Opt.FlagMatrix[0,0].Tag": 0x11,
+            "GT_Array_Opt.FlagMatrix[0,1].Flag": 1,
+            "GT_Array_Opt.FlagMatrix[0,1].Tag": 0x12,
+            "GT_Array_Opt.FlagMatrix[0,2].Flag": 0,
+            "GT_Array_Opt.FlagMatrix[0,2].Tag": 0x13,
+            "GT_Array_Opt.FlagMatrix[1,0].Flag": 0,
+            "GT_Array_Opt.FlagMatrix[1,0].Tag": 0x21,
+            "GT_Array_Opt.FlagMatrix[1,1].Flag": 0,
+            "GT_Array_Opt.FlagMatrix[1,1].Tag": 0x22,
+            "GT_Array_Opt.FlagMatrix[1,2].Flag": 0,
+            "GT_Array_Opt.FlagMatrix[1,2].Tag": 0x23,
+            "GT_Struct_Opt.Strided.Flags[0].Flag": 1,
+            "GT_Struct_Opt.Strided.Flags[1].Flag": 0,
+            "GT_Struct_Opt.Strided.Flags[2].Flag": 1,
+            "GT_Struct_Opt.Strided.Grid[0,0].Flag": 1,
+            "GT_Struct_Opt.Strided.Grid[0,1].Flag": 1,
+            "GT_Struct_Opt.Strided.Grid[0,2].Flag": 0,
+            "GT_Struct_Opt.Strided.Grid[1,0].Flag": 0,
+            "GT_Struct_Opt.Strided.Grid[1,1].Flag": 0,
+            "GT_Struct_Opt.Strided.Grid[1,2].Flag": 0,
+            "GT_Struct_Opt.Strided.After": 0x7777,
         }
 
 

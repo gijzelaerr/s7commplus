@@ -814,7 +814,7 @@ def _add_subnodes(node: Node, obj: PObject, objects: list[PObject]) -> None:
                         softdatatype=vte.softdatatype,
                         relation_id=oi.relation_id,
                         vte=vte,
-                        array_adr_offset_opt=elem * stride,
+                        array_adr_offset_opt=elem * oi.opt_struct_size,
                         array_adr_offset_nonopt=elem * stride,
                     )
                     subnode.children.append(arr_node)
@@ -870,7 +870,7 @@ def _add_mdim_subnodes(subnode: Node, vte: VartypeListElement, oi: OffsetInfo, o
                 softdatatype=vte.softdatatype,
                 relation_id=oi.relation_id,
                 vte=vte,
-                array_adr_offset_opt=elem_off,
+                array_adr_offset_opt=(n - 1) * oi.opt_struct_size,
                 array_adr_offset_nonopt=elem_off,
             )
             subnode.children.append(arr_node)
