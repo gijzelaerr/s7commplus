@@ -35,6 +35,7 @@ from . import typeinfo
 from .vlq import decode_uint64_vlq
 from .async_connection import S7CommPlusAsyncConnection
 from .blob_decompressor import find_and_decompress
+from .block_properties import BLOCK_PROPERTY_ATTRIBUTES, BlockProperties, parse_block_properties
 from .comments import CommentCollector, Comments, collect_comments
 from .client import (
     _OPERATING_STATE_POLL_INTERVAL,
@@ -61,6 +62,7 @@ from .client import (
     _build_area_write_payload,
     _build_explore_payload_v3,
     _build_explore_request,
+    _datablock_rid,
     _build_multi_symbolic_write_payload,
     _build_multi_symbolic_read_payload,
     _build_read_payload,
@@ -1801,6 +1803,34 @@ class S7CommPlusAsyncClient(_ClientMethods):
         payload = await self.explore(Ids.NATIVE_THE_PLC_PROGRAM_RID, CommentCollector.ATTRIBUTES)
         # parsing a large program takes over 100 ms, so it runs off the event loop
         return await asyncio.to_thread(collect_comments, payload, max_comments=max_comments, max_depth=max_depth)
+
+    async def block_properties(self, block: str | int) -> BlockProperties:
+        """Read the properties TIA Portal shows for a data block: sizes, times, title, comment and header.
+
+        .. warning:: This method is **experimental** and may change. Verified on two S7-1500
+           (FW V2.9, and FW V3.0 over TLS) for data blocks only.
+
+        See `S7CommPlusClient.block_properties`.
+
+        Raises:
+            NotImplementedError: On a V1 SessionKey session other than the S7-1500 profile
+                (``legacy_s7_1500``), whose EXPLORE carries no attribute list.
+            TypeError: If `block` is neither a name nor a number.
+            ValueError: If the number is not 1 to 65535, or the reply is truncated or malformed.
+            KeyError: If no data block has that name.
+            S7ReturnValueError: If the PLC answers with a non-zero ReturnValue, e.g. for a DB that does not exist.
+        """
+        connection = self._require_connected()
+        if connection._session_key is not None and not connection.legacy_s7_1500:
+            raise NotImplementedError("block_properties() is not supported on V1 SessionKey sessions")
+        if isinstance(block, str):
+            rid = _datablock_rid(block, await self.list_datablocks())
+        else:
+            rid = _datablock_rid(block, ())
+        payload = _build_explore_request(rid, list(BLOCK_PROPERTY_ATTRIBUTES))
+        response = await connection.send_request(FunctionCode.EXPLORE, payload, integrity_tail=5, reassemble=True)
+        parse_or_raise_for_return_value(response, f"Block properties of 0x{rid:08X}")
+        return parse_block_properties(response, rid)
 
     @_retry_on_dropped_connection
     async def browse(self) -> list[dict[str, Any]]:

@@ -365,6 +365,25 @@ class Ids(IntEnum):
     BLOCK_KNOWHOW_PROTECTED = 0x9DC
     BLOCK_UNLINKED = 0x9DF
     BLOCK_CRC = 0x9E4
+    # Attributes of a block's own object that TIA Portal's block "Properties"
+    # dialog shows, read by block_properties(). Source: EXPLORE replies of a
+    # DataBlock's RID on two S7-1500, FW V2.9 and FW V3.0 (TLS), compared with
+    # that dialog. The names describe what the values matched; Ids.cs names none
+    # of them. The memory sizes are UDInt bytes; the three modification times are
+    # ULInt nanoseconds since 1970-01-01 UTC; LAST_LOADED is a Timestamp that
+    # matched TIA's "last loaded" to the second. IDENT_ES is a BLOB holding the
+    # IdentES document (header data: author, family, user-defined ID, version).
+    # Not verified on an S7-1200 or on any block other than a DB.
+    BLOCK_IDENT_ES = 2449
+    BLOCK_WORK_MEMORY = 2451
+    BLOCK_CODE_MODIFIED = 2453
+    BLOCK_LOAD_MEMORY = 2454
+    BLOCK_DATA_MODIFIED = 2529
+    BLOCK_INTERFACE_MODIFIED = 2543
+    BLOCK_LAST_LOADED = 8067
+    # The block title in every project language, a sparse WString array keyed
+    # like AS_OBJECT_ES_COMMENT. Same source as the block attributes above.
+    AS_OBJECT_ES_TITLE = 4287
     # Struct 0xD77 the KnowhowProtected attribute carries: Mode (BITSET16) and
     # Password (byte array).
     KNOWHOW_PROTECTION_STRUCT = 0xD77

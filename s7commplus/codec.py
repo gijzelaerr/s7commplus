@@ -13,7 +13,7 @@ Reference: thomas-v2/S7CommPlusDriver/Core/S7p.cs
 """
 
 import struct
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -435,6 +435,25 @@ def encode_pvalue_sparse_blobs(blobs: Sequence[bytes]) -> bytes:
     result = bytearray([0x40, DataType.BLOB])
     for key, blob in enumerate(blobs, 1):
         result += encode_uint32_vlq(key) + encode_uint32_vlq(0) + encode_uint32_vlq(len(blob)) + blob
+    result += encode_uint32_vlq(0)
+    return bytes(result)
+
+
+def encode_pvalue_sparse_wstrings(texts: Mapping[int, str]) -> bytes:
+    """Encode texts by key as a sparse WString array PValue, the inverse of `decode_pvalue_sparse_array` for WStrings.
+
+    PValue format: [flags=0x40][datatype=WString], then [key:VLQ][length:VLQ][UTF-8 text] per
+    element, then a closing key of 0. A PLC keys an object's comment or title by LCID plus one.
+
+    Raises:
+        ValueError: If a key is 0, which would close the array.
+    """
+    result = bytearray([0x40, DataType.WSTRING])
+    for key, text in texts.items():
+        if key == 0:
+            raise ValueError("A sparse array key cannot be 0")
+        encoded = text.encode("utf-8")
+        result += encode_uint32_vlq(key) + encode_uint32_vlq(len(encoded)) + encoded
     result += encode_uint32_vlq(0)
     return bytes(result)
 
