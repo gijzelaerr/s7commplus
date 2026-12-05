@@ -182,6 +182,11 @@ class Comments(Mapping[str, str]):
         at a time: ``"DB.motors[1].speeds[2]"`` tries ``"DB.motors[1].speeds"``, then
         ``"DB.motors.speeds[2]"``, then ``"DB.motors.speeds"``.
 
+        Without `language`, a farther comment in the default language wins over a nearer one
+        in another language. If only ``"DB.a"`` has a German comment and only ``"DB.a[1]"`` an
+        English one, with German first in `languages_present`, ``find("DB.a[1]")`` is the German
+        text while ``comments["DB.a[1]"]`` is the element's own English one.
+
         Args:
             name: Variable name as `browse()` returns it.
             language: Language of the text, e.g. ``"en-US"``; None takes the first language of
