@@ -825,7 +825,7 @@ class S7CommPlusAsyncClient(_ClientMethods):
         Args:
             explore_id: RID of the object to explore. 0 explores the PLC program (`Ids.NATIVE_THE_PLC_PROGRAM_RID`).
             attributes: Attribute IDs to request. None or empty returns every attribute. Ignored on V1 SessionKey
-                sessions, whose EXPLORE format carries no attribute list.
+                sessions without `legacy_s7_1500`, whose EXPLORE format carries no attribute list.
 
         Returns:
             Raw response payload. Read the compressed XML documents in it with `s7commplus.iter_preset_streams`.
@@ -834,7 +834,8 @@ class S7CommPlusAsyncClient(_ClientMethods):
             S7ReturnValueError: If the PLC answers with a non-zero ReturnValue, e.g. for an object that does not exist.
         """
         connection = self._require_connected()
-        if connection._session_key is not None:
+        # A legacy_s7_1500 session explores in the VLQ format with an attribute list, as list_datablocks() does
+        if connection._session_key is not None and not connection.legacy_s7_1500:
             explore_id = explore_id or 0x38
             payload = _build_explore_payload_v3(explore_id)
         else:
@@ -1769,7 +1770,7 @@ class S7CommPlusAsyncClient(_ClientMethods):
         See `S7CommPlusClient.program_objects`.
 
         Raises:
-            NotImplementedError: On a V1 SessionKey session, which does not explore the program.
+            NotImplementedError: On a V1 SessionKey session without `legacy_s7_1500`, which does not explore the program.
             S7ReturnValueError: If the PLC answers with a non-zero ReturnValue.
         """
         connection = self._require_connected()
@@ -1788,14 +1789,14 @@ class S7CommPlusAsyncClient(_ClientMethods):
         See `S7CommPlusClient.get_comments`.
 
         Raises:
-            NotImplementedError: On a V1 SessionKey session, which does not explore the program.
+            NotImplementedError: On a V1 SessionKey session without `legacy_s7_1500`, which does not explore the program.
             S7ReturnValueError: If the PLC answers an EXPLORE of the program with a non-zero ReturnValue.
             ValueError: If the reply is truncated or malformed, or the comments exceed the limits
                 `max_comments` and `max_depth`.
         """
         connection = self._require_connected()
-        # explore() drops the attribute list on every SessionKey session, legacy_s7_1500 included
-        if connection._session_key is not None:
+        # explore() drops the attribute list on a SessionKey session without legacy_s7_1500
+        if connection._session_key is not None and not connection.legacy_s7_1500:
             raise NotImplementedError("get_comments() is not supported on V1 SessionKey sessions")
         # names and documents from one snapshot of the program
         payload = await self.explore(Ids.NATIVE_THE_PLC_PROGRAM_RID, CommentCollector.ATTRIBUTES)

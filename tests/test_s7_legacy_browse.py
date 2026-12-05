@@ -280,3 +280,78 @@ def test_classic_override_does_not_skip_integrity_ids(enabled: bool) -> None:
     conn._integrity_id_read = conn._integrity_id_write = 1
     conn._skip_integrity_ids_after_legitimation()
     assert conn._integrity_id_read == (2 if enabled else 1)
+
+
+# The attributes of a data block's own object: its name, number, title and comment.
+_DB_RID = 0x8A0E0028
+_DB_ATTRIBUTES = [233, 2521, 4287, 4288]
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_explore_sends_the_attribute_list_on_a_legacy_session(enabled: bool) -> None:
+    """A CPU 1512SP F-1 PN on FW V1.8 resets the connection on the V1 EXPLORE of one data block,
+    and answers the VLQ EXPLORE with an attribute list, which list_datablocks() already sends there."""
+    from s7commplus.client import _build_explore_payload_v3, _build_explore_request
+
+    client = Client()
+    conn = _connection(enabled)
+    client._connection = conn
+    conn.send_request = Mock(return_value=b"\x00")
+    client.explore(_DB_RID, _DB_ATTRIBUTES)
+    expected = _build_explore_request(_DB_RID, _DB_ATTRIBUTES) if enabled else _build_explore_payload_v3(_DB_RID)
+    assert conn.send_request.call_args.args[1] == expected
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_async_explore_sends_the_attribute_list_on_a_legacy_session(enabled: bool) -> None:
+    from s7commplus.async_client import S7CommPlusAsyncClient
+    from s7commplus.client import _build_explore_payload_v3, _build_explore_request
+
+    client = S7CommPlusAsyncClient()
+    client._connection._connected = True
+    client._connection._legacy_s7_1500 = enabled
+    client._connection._session_key = _KEY
+    client._connection._protocol_version = ProtocolVersion.V1
+    client._connection.send_request = AsyncMock(return_value=b"\x00")  # type: ignore[method-assign]
+    await client.explore(_DB_RID, _DB_ATTRIBUTES)
+    expected = _build_explore_request(_DB_RID, _DB_ATTRIBUTES) if enabled else _build_explore_payload_v3(_DB_RID)
+    assert client._connection.send_request.call_args.args[1] == expected
+
+
+def test_get_comments_runs_on_a_legacy_session() -> None:
+    from s7commplus.comments import CommentCollector
+
+    client = Client()
+    conn = _connection(enabled=False)
+    client._connection = conn
+    with pytest.raises(NotImplementedError):
+        client.get_comments()
+    conn._legacy_s7_1500 = True
+    conn.send_request = Mock(return_value=b"\x00")
+    client.get_comments()
+    payload = conn.send_request.call_args.args[1]
+    assert payload == _build_explore_request_for_comments(CommentCollector.ATTRIBUTES)
+
+
+async def test_async_get_comments_runs_on_a_legacy_session() -> None:
+    from s7commplus.async_client import S7CommPlusAsyncClient
+    from s7commplus.comments import CommentCollector
+
+    client = S7CommPlusAsyncClient()
+    client._connection._connected = True
+    client._connection._session_key = _KEY
+    client._connection._protocol_version = ProtocolVersion.V1
+    client._connection._legacy_s7_1500 = False
+    with pytest.raises(NotImplementedError):
+        await client.get_comments()
+    client._connection._legacy_s7_1500 = True
+    client._connection.send_request = AsyncMock(return_value=b"\x00")  # type: ignore[method-assign]
+    await client.get_comments()
+    assert client._connection.send_request.call_args.args[1] == _build_explore_request_for_comments(CommentCollector.ATTRIBUTES)
+
+
+def _build_explore_request_for_comments(attributes: list[int]) -> bytes:
+    from s7commplus.client import _build_explore_request
+    from s7commplus.protocol import Ids
+
+    return _build_explore_request(Ids.NATIVE_THE_PLC_PROGRAM_RID, list(attributes))
