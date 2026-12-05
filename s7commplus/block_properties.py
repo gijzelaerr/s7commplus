@@ -18,7 +18,8 @@ top of the reply, with these attributes:
 Source: replies from two S7-1500, FW V2.9 and FW V3.0 over TLS, compared with
 TIA Portal's block "Properties" dialog. The two title and comment keys seen,
 1032 and 1034, were German and English texts, de-DE (1031) and en-US (1033) plus
-one; the same rule held for the CPU comment of a third S7-1500. Not verified on
+one. The CPU comment of an S7-1500 FW V2.9 in tests/test_s7_codec.py, key 1034
+with an English text, fits the same rule. Not verified on
 an S7-1200 or on any block other than a DB.
 
 The reply also carries an attribute 8201, a Timestamp about 0.1 s after the last
@@ -258,7 +259,14 @@ def _object_attributes(response: bytes, relation_id: int) -> _Attributes:
                 attributes.setdefault(attribute, (response[offset], response[offset + 1], offset))
                 offset += consumed
             elif tag == ElementID.START_OF_OBJECT:
-                _, offset = parse_object(response, offset)
+                try:
+                    _, offset = parse_object(response, offset)
+                except (ValueError, IndexError, struct.error, RecursionError) as exc:
+                    # an object inside the block that the codec cannot read hides the rest of the block
+                    logger.warning(
+                        "Block properties of 0x%08X are partial: an object inside it is unreadable: %s", relation_id, exc
+                    )
+                    return attributes
             else:
                 offset += 1  # an element this parser does not read
     except (struct.error, IndexError, RecursionError) as exc:

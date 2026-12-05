@@ -25,7 +25,7 @@ from tests.test_s7_tls import _generate_self_signed_cert
 UTC = datetime.timezone.utc
 DB40 = 0x8A0E0028
 
-# Attribute values as a real S7-1500 (FW V2.9) sent them for DB40, [flags][datatype][value].
+# Attribute values as one of the two S7-1500 (FW V2.9 or FW V3.0) sent them for DB40, [flags][datatype][value].
 CODE_MODIFIED = bytes.fromhex("00058cbbc2fb9ec78bb1e4")  # ULInt VLQ
 LOAD_MEMORY = bytes.fromhex("0004ad36")  # UDInt VLQ, 5814 bytes
 LAST_LOADED = bytes.fromhex("001018ee1a24ae389bc4")  # Timestamp
@@ -161,6 +161,14 @@ class TestDecoding:
         with caplog.at_level(logging.WARNING):
             assert parse_block_properties(reply, DB40) == BlockProperties(number=40)
         assert "partial" in caplog.text
+
+    def test_an_unreadable_object_inside_keeps_what_came_before(self, caplog: pytest.LogCaptureFixture) -> None:
+        child = bytes([ElementID.START_OF_OBJECT]) + struct.pack(">I", 0x12345678) + b"\x01\x00\x00" + _attribute(1, b"\x00\xee")
+        reply = _reply(_attribute(Ids.BLOCK_BLOCK_NUMBER, NUMBER), child, _attribute(Ids.BLOCK_LOAD_MEMORY, LOAD_MEMORY))
+
+        with caplog.at_level(logging.WARNING):
+            assert parse_block_properties(reply, DB40) == BlockProperties(number=40)
+        assert "object inside it is unreadable" in caplog.text
 
     def test_language_tags(self) -> None:
         assert language_tag(1033) == "en-US"
