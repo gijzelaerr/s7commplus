@@ -91,6 +91,8 @@ def encode_int32_vlq(value: int) -> bytes:
 
     Signed VLQ uses bit 6 of the first byte as a sign indicator.
     Negative values are encoded in a compact two's-complement-like form.
+    The encoding is the shortest one, as the PLC sends: -64 is ``40``, not
+    ``ff 40``.
 
     Args:
         value: Signed integer (-2^31 to 2^31-1)
@@ -103,10 +105,9 @@ def encode_int32_vlq(value: int) -> bytes:
 
     result = bytearray()
 
-    if value == -0x80000000:
-        abs_v = 0x80000000
-    else:
-        abs_v = abs(value)
+    # The magnitude that decides the length: ~value for a negative value, so that
+    # -64 * 128**k, the most negative value of each length, needs no extra byte.
+    abs_v = value if value >= 0 else ~value
 
     b = [0] * 5
     b[0] = value & 0x7F
@@ -266,10 +267,9 @@ def encode_int64_vlq(value: int) -> bytes:
     if value < -0x8000000000000000 or value > 0x7FFFFFFFFFFFFFFF:
         raise ValueError(f"Value out of range for int64 VLQ: {value}")
 
-    if value == -0x8000000000000000:
-        abs_v = 0x8000000000000000
-    else:
-        abs_v = abs(value)
+    # As in encode_int32_vlq: ~value for a negative value, so that each length's
+    # most negative value, -2**55 among them, needs no extra byte.
+    abs_v = value if value >= 0 else ~value
 
     special = abs_v > 0x007FFFFFFFFFFFFF
 

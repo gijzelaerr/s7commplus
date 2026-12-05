@@ -198,3 +198,52 @@ class TestVlqRangeChecks:
 
     def test_overlong_encoding_stays_accepted(self) -> None:
         assert decode_uint32_vlq(bytes.fromhex("8000")) == (0, 2)
+
+
+def _shortest_signed_length(value: int, max_groups: int) -> int:
+    """The number of 7-bit groups a signed VLQ needs: k groups hold -64 * 128**(k - 1) .. 64 * 128**(k - 1) - 1."""
+    for k in range(1, max_groups + 1):
+        if -64 * 128 ** (k - 1) <= value < 64 * 128 ** (k - 1):
+            return k
+    return max_groups + 1
+
+
+def _signed_boundaries(bits: int) -> list[int]:
+    values = []
+    for k in range(1, bits // 7 + 2):
+        edge = 64 * 128 ** (k - 1)
+        values += [edge - 1, edge, -edge, -edge - 1]
+    low, high = -(2 ** (bits - 1)), 2 ** (bits - 1) - 1
+    return sorted({v for v in values if low <= v <= high} | {low, high, 0, -1})
+
+
+class TestSignedVlqIsShortest:
+    """The PLC sends and accepts the shortest signed VLQ; s7commplus sends it too.
+
+    Seen on a CPU 1512SP F-1 PN, FW V1.8.4: a DINT read back after writes of -64 and -8192 came as
+    ``40`` and ``c0 00``, and the PLC accepted both those and the longer ``ff 40`` and ``ff c0 00``.
+    """
+
+    @pytest.mark.parametrize(
+        "value, wire",
+        [(63, "3f"), (-64, "40"), (-65, "ff3f"), (-8192, "c000"), (-8193, "ffbf7f")],
+    )
+    def test_int32_known_answers(self, value: int, wire: str) -> None:
+        assert encode_int32_vlq(value).hex() == wire
+        assert decode_int32_vlq(bytes.fromhex(wire)) == (value, len(wire) // 2)
+
+    @pytest.mark.parametrize("value", _signed_boundaries(32))
+    def test_int32_length(self, value: int) -> None:
+        encoded = encode_int32_vlq(value)
+        assert len(encoded) == _shortest_signed_length(value, 5)
+        assert decode_int32_vlq(encoded) == (value, len(encoded))
+
+    @pytest.mark.parametrize("value", _signed_boundaries(64))
+    def test_int64_length(self, value: int) -> None:
+        # Eight 7-bit groups hold -2**55 .. 2**55 - 1; anything wider takes the nine-byte form.
+        encoded = encode_int64_vlq(value)
+        assert len(encoded) == _shortest_signed_length(value, 8)
+        assert decode_int64_vlq(encoded) == (value, len(encoded))
+
+    def test_int64_most_negative_eight_byte_value(self) -> None:
+        assert encode_int64_vlq(-(2**55)).hex() == "c080808080808000"
