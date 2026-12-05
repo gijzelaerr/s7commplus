@@ -45,6 +45,7 @@ from .codec import (
     encode_pvalue_blob,
     encode_pvalue_typed,
     encode_pvalue_sparse_blobs,
+    encode_pvalue_sparse_wstrings,
     encode_typed_value,
     skip_typed_value,
 )
@@ -195,6 +196,21 @@ class DBVariable:
         return f"DBVariable({self.name!r}, type={self.soft_datatype}, offset={self.byte_offset})"
 
 
+# When an emulated block was last changed: 2026-01-01 00:00:00 UTC, in nanoseconds since 1970.
+_DEFAULT_BLOCK_TIME_NS = 1_767_225_600 * 10**9
+
+# The IdentES document of an emulated DB, in the shape of the IdentES preset dictionary.
+_DEFAULT_IDENT_ES = (
+    '<IdentES version="1.0"><CoreSubtype>DB</CoreSubtype><ObjectTypeInfo>DataBlockData</ObjectTypeInfo>'
+    '<DatablockType type="SharedDB" oftype="Undef" ofnumber="0" /><OnlySymbolicAccess>True</OnlySymbolicAccess>'
+    '<HeaderData Version="0.1" /><IsSystem>false</IsSystem></IdentES>'
+)
+
+# IdentES preset dictionary the emulator compresses with, and the version an S7-1500 puts before the stream.
+_IDENT_ES_DICTIONARY = 0x5814B03B
+_IDENT_ES_VERSION = bytes.fromhex("98000002")
+
+
 class DataBlock:
     """An emulated PLC data block with named variables."""
 
@@ -209,6 +225,18 @@ class DataBlock:
         # read returns, and per LID path the wire datatype, byte offset, bit offset and size.
         self.type_info_rid: Optional[int] = None
         self.symbols: dict[tuple[int, ...], tuple[DataType, int, int, int]] = {}
+        # What an EXPLORE of the block's own RID reports (Client.block_properties()). Times are
+        # nanoseconds since 1970-01-01 UTC; texts are keyed by Windows LCID, e.g. 1033 for en-US.
+        self.name = f"DB{number}"
+        self.load_memory: Optional[int] = None  # None: the size of the data plus 4096
+        self.code_modified_ns = _DEFAULT_BLOCK_TIME_NS
+        self.interface_modified_ns = _DEFAULT_BLOCK_TIME_NS
+        self.data_modified_ns = _DEFAULT_BLOCK_TIME_NS
+        self.last_loaded_ns = _DEFAULT_BLOCK_TIME_NS + 60 * 10**9
+        self.titles: dict[int, str] = {}
+        self.comments: dict[int, str] = {}
+        #: The IdentES document sent as attribute 2449, or None to leave the attribute out.
+        self.ident_es: Optional[str] = _DEFAULT_IDENT_ES
 
     def add_variable(self, name: str, type_name: str, byte_offset: int) -> None:
         """Register a named variable in this data block.
@@ -1267,6 +1295,12 @@ class S7CommPlusServer:
             response += struct.pack(">I", 0)
             return bytes(response)
 
+        # A data block's own RID answers with the block and its properties, as an S7-1500 does
+        if explore_id is not None and explore_id & 0xFFFF0000 == Ids.DB_ACCESS_AREA_BASE:
+            response += self._block_properties_object(self._data_blocks[explore_id & 0xFFFF], _requested_attributes(request_data))
+            response += struct.pack(">I", 0)
+            return bytes(response)
+
         # A registered program object is explored on its own, without the rest of the program
         if explore_id in self._program_objects:
             response += self._program_object(explore_id)
@@ -1281,7 +1315,7 @@ class S7CommPlusServer:
         response += _name_attribute("PLCProgram")
         for db_num, db in sorted(self._data_blocks.items()):
             response += _start_of_object(Ids.DB_ACCESS_AREA_BASE | (db_num & 0xFFFF), Ids.DB_CLASS_RID)
-            response += _name_attribute(f"DB{db_num}")
+            response += _name_attribute(db.name)
 
             # Block_BlockNumber (2521) -- DB number as UDINT
             response += bytes([ElementID.ATTRIBUTE])
@@ -1314,6 +1348,39 @@ class S7CommPlusServer:
         # Final terminator
         response += struct.pack(">I", 0)
         return bytes(response)
+
+    def _block_properties_object(self, db: DataBlock, requested: Optional[frozenset[int]]) -> bytes:
+        """A data block with the attributes an S7-1500 sends for an EXPLORE of its RID, those of `requested` only.
+
+        The wire types are those two S7-1500 (FW V2.9 and V3.0) sent. ``requested`` None sends them all,
+        and with them attribute 8201, a Timestamp whose meaning is unknown.
+        """
+        attributes: dict[int, bytes] = {
+            Ids.OBJECT_VARIABLE_TYPE_NAME: encode_wstring_pvalue(db.name),
+            Ids.BLOCK_BLOCK_NUMBER: bytes([0x00, DataType.UINT]) + struct.pack(">H", db.number),
+            Ids.BLOCK_BLOCK_LANGUAGE: bytes([0x00, DataType.UINT]) + struct.pack(">H", 5),  # DB
+            Ids.BLOCK_LOAD_MEMORY: bytes([0x00, DataType.UDINT])
+            + encode_uint32_vlq(db.load_memory if db.load_memory is not None else len(db.data) + 4096),
+            Ids.BLOCK_WORK_MEMORY: bytes([0x00, DataType.UDINT]) + encode_uint32_vlq(len(db.data)),
+            Ids.BLOCK_CODE_MODIFIED: bytes([0x00, DataType.ULINT]) + encode_uint64_vlq(db.code_modified_ns),
+            Ids.BLOCK_INTERFACE_MODIFIED: bytes([0x00, DataType.ULINT]) + encode_uint64_vlq(db.interface_modified_ns),
+            Ids.BLOCK_DATA_MODIFIED: bytes([0x00, DataType.ULINT]) + encode_uint64_vlq(db.data_modified_ns),
+            Ids.BLOCK_LAST_LOADED: encode_timestamp_pvalue(db.last_loaded_ns),
+            _UNKNOWN_BLOCK_TIMESTAMP: encode_timestamp_pvalue(db.last_loaded_ns + 10**8),
+        }
+        if db.titles:
+            attributes[Ids.AS_OBJECT_ES_TITLE] = encode_pvalue_sparse_wstrings({lcid + 1: t for lcid, t in db.titles.items()})
+        if db.comments:
+            attributes[Ids.AS_OBJECT_ES_COMMENT] = encode_pvalue_sparse_wstrings({lcid + 1: t for lcid, t in db.comments.items()})
+        if db.ident_es is not None:
+            stream = compress_blob(db.ident_es, ZLIB_DICT_IDENTITIES[_IDENT_ES_DICTIONARY])
+            attributes[Ids.BLOCK_IDENT_ES] = encode_pvalue_blob(_IDENT_ES_VERSION + stream)
+        obj = bytearray(_start_of_object(Ids.DB_ACCESS_AREA_BASE | db.number, Ids.DB_CLASS_RID))
+        for attribute, value in attributes.items():
+            if requested is None or attribute in requested:
+                obj += bytes([ElementID.ATTRIBUTE]) + encode_uint32_vlq(attribute) + value
+        obj += bytes([ElementID.TERMINATING_OBJECT])
+        return bytes(obj)
 
     def _program_object(self, rid: int) -> bytes:
         """A registered program object, with its name and its documents as attributes."""
@@ -1880,6 +1947,34 @@ class S7CommPlusServer:
 
 #: The error the emulator returns for an item it cannot serve.
 _ITEM_ERROR = 0x8104
+
+
+# Attribute 8201: a Timestamp an S7-1500 sends with a block about 0.1 s after its last load. Meaning unknown.
+_UNKNOWN_BLOCK_TIMESTAMP = 8201
+
+
+def _requested_attributes(request_data: bytes) -> Optional[frozenset[int]]:
+    """The attribute ids a structured EXPLORE request asks for, or None for all of them.
+
+    Layout as `client._build_explore_request` writes it: ExploreId (UInt32), ExploreRequestId (VLQ),
+    three flag bytes, the filter-object count (0), then the count and ids of the attributes (VLQs).
+    A request too short to hold the list, such as the SessionKey form, asks for all of them.
+    """
+    try:
+        _, consumed = decode_uint32_vlq(request_data, 4)
+        offset = 4 + consumed + 4
+        if request_data[offset - 1] != 0:  # filter objects are not parsed
+            return None
+        count, consumed = decode_uint32_vlq(request_data, offset)
+        offset += consumed
+        ids = []
+        for _ in range(count):
+            attribute, consumed = decode_uint32_vlq(request_data, offset)
+            offset += consumed
+            ids.append(attribute)
+    except (ValueError, IndexError):
+        return None
+    return frozenset(ids) if ids else None
 
 
 def _start_of_object(rid: int, class_id: int) -> bytes:

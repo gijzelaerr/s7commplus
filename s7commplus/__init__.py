@@ -24,6 +24,7 @@ from .blob_decompressor import (
     iter_preset_headers,
     iter_preset_streams,
 )
+from .block_properties import BlockProperties
 from .block_interface import BlockInterface, BlockInterfaceError, Member, block_interface_from_explore, resolve_id_path
 from .catalog import ArrayDimension, SymbolCatalog, SymbolicTag, TagResult
 from .client import DBWriteItem, OperatingStateChange, ProgramObject, SymbolicReadItem
@@ -71,6 +72,7 @@ __all__ = [
     "AsyncSubscriptionQueue",
     "BlockInterface",
     "BlockInterfaceError",
+    "BlockProperties",
     "CPUState",
     "Client",
     "Comments",

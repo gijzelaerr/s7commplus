@@ -335,6 +335,34 @@ The method is experimental and verified on S7-1200 and S7-1500 V2 TLS sessions o
 Comments on the fields of a system type such as ``CREF`` are not resolved, and
 V1 SessionKey sessions raise ``NotImplementedError``.
 
+Block properties
+----------------
+
+``block_properties`` reads what TIA Portal shows in a data block's "Properties"
+dialog, by the block's name or number, and returns a
+:class:`~s7commplus.BlockProperties`: name, number, programming language, load
+and work memory in bytes, when the block, its interface and its data were last
+changed and when it was last loaded (aware UTC ``datetime`` objects, with the
+PLC's nanoseconds in the ``*_ns`` fields), the title and comment in every
+project language, and the header's author, family, user-defined ID and version.
+
+.. code-block:: python
+
+   props = client.block_properties("Data_block_1")   # or client.block_properties(1)
+   print(props.number, props.load_memory, props.work_memory)
+   print(props.last_loaded, props.title.get("en-US"), props.comment)
+
+Titles and comments are keyed by language tag (``"en-US"``, ``"de-DE"``); a
+language not in the built-in table is keyed by its Windows LCID as a string. A
+field is ``None`` when the PLC does not send it. TIA's "Created on" date is not
+among the attributes the PLC sends, so it is not available.
+
+It sends one EXPLORE of the block, and a name is first looked up with
+``list_datablocks``. The method is experimental: it was checked against two
+S7-1500, FW V2.9 and FW V3.0 over TLS, for data blocks only. On a V1 SessionKey
+session without the S7-1500 profile (``legacy_s7_1500``) it raises
+``NotImplementedError``.
+
 Identification and clock
 ------------------------
 

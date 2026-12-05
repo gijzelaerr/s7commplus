@@ -8,6 +8,8 @@ import time
 from collections.abc import Generator
 from typing import Any
 
+from unittest.mock import patch
+
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -417,6 +419,11 @@ def test_sync_program_objects_not_supported_on_v1_initial_session(
             client.program_objects()
         with pytest.raises(NotImplementedError, match=r"get_comments\(\) is not supported on V1 SessionKey"):
             client.get_comments()
+        connection = client._connection
+        with patch.object(connection, "send_request", wraps=connection.send_request) as send_request:
+            with pytest.raises(NotImplementedError, match=r"block_properties\(\) is not supported on V1 SessionKey"):
+                client.block_properties("DB1")
+        send_request.assert_not_called()
         assert [db.number for db in client.list_datablocks()] == [1]
     finally:
         client.disconnect()
@@ -434,7 +441,34 @@ async def test_async_program_objects_not_supported_on_v1_initial_session(
             await client.program_objects()
         with pytest.raises(NotImplementedError, match=r"get_comments\(\) is not supported on V1 SessionKey"):
             await client.get_comments()
+        with pytest.raises(NotImplementedError, match=r"block_properties\(\) is not supported on V1 SessionKey"):
+            await client.block_properties(1)
         assert [db.number for db in await client.list_datablocks()] == [1]
+    finally:
+        await client.disconnect()
+
+
+def test_sync_block_properties_on_the_s7_1500_profile(plcsim_server: tuple[S7CommPlusServer, int]) -> None:
+    _, port = plcsim_server
+    client = S7CommPlusClient()
+    client.connect("127.0.0.1", port=port)
+    try:
+        assert client._connection.legacy_s7_1500
+        props = client.block_properties("DB1")
+        assert (props.name, props.number, props.language_name) == ("DB1", 1, "DB")
+    finally:
+        client.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_async_block_properties_on_the_s7_1500_profile(plcsim_server: tuple[S7CommPlusServer, int]) -> None:
+    _, port = plcsim_server
+    client = S7CommPlusAsyncClient()
+    await client.connect("127.0.0.1", port=port)
+    try:
+        assert client.legacy_s7_1500
+        props = await client.block_properties(1)
+        assert (props.name, props.number, props.language_name) == ("DB1", 1, "DB")
     finally:
         await client.disconnect()
 

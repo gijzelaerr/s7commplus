@@ -56,6 +56,24 @@ Everything else is answered with an item error, never with a value:
 ``DataBlock.read`` and ``DataBlock.write`` raise ``IndexError`` for a range outside
 the block. A read is never padded, and a refused write changes nothing.
 
+Block properties
+----------------
+
+An EXPLORE of a registered data block's RID returns the block with the attributes
+``block_properties`` reads, only those the request asks for. Set them on the
+``DataBlock``: ``name`` (``"DB<number>"`` by default, also used in the program
+listing), ``load_memory`` (``None``: the data size plus 4096), the times
+``code_modified_ns``, ``interface_modified_ns``, ``data_modified_ns`` and
+``last_loaded_ns`` (nanoseconds since 1970 UTC), ``titles`` and ``comments`` (texts
+by Windows LCID, e.g. ``{1033: "Recipe data"}``) and ``ident_es`` (the IdentES
+document, or ``None`` to leave it out). The work memory is the data size.
+
+.. code-block:: python
+
+   db = server.register_raw_db(3, bytearray(64))
+   db.name = "Recipe"
+   db.titles = {1033: "Recipe data", 1031: "Rezeptdaten"}
+
 TLS emulator
 ------------
 

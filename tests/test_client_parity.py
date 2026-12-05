@@ -99,6 +99,7 @@ SAME_BUT_AWAIT = [
     "_resolve_tags",
     "_with_reconnect",
     "authenticate",
+    "block_properties",
     "browse",
     "create_alarm_subscription",
     "create_subscription",

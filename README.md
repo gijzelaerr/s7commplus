@@ -49,6 +49,14 @@ comments.find("Data_block_1.temperature")           # in comments.languages_pres
 comments.find("Data_block_1.temperature", "de-DE")  # in one language
 ```
 
+So can a data block's properties, as TIA Portal's "Properties" dialog shows
+them (experimental):
+
+```python
+props = client.block_properties("Data_block_1")
+props.load_memory, props.work_memory, props.last_loaded, props.title.get("en-US")
+```
+
 S7CommPlus is used by newer S7-1200/1500 PLCs when classic PUT/GET access is
 disabled. This is an unofficial implementation and is not affiliated with,
 endorsed by, or supported by Siemens AG. Test against an isolated controller
