@@ -712,55 +712,58 @@ class SessionCore:
         """Take the session id, protocol version and session attributes from the CreateObject reply."""
         logger.debug("=== CreateObject === received (%d bytes): %s", len(response_frame), _HexDump(response_frame))
 
-        # Parse S7CommPlus frame header
-        version, data_length, consumed = decode_header(response_frame)
-        response = response_frame[consumed:]
+        try:
+            # Parse S7CommPlus frame header
+            version, data_length, consumed = decode_header(response_frame)
+            response = response_frame[consumed:]
 
-        logger.debug(f"CreateObject response: version=V{version}, data_length={data_length}")
-        logger.debug("CreateObject response body (%d bytes): %s", len(response), _HexDump(response))
+            logger.debug(f"CreateObject response: version=V{version}, data_length={data_length}")
+            logger.debug("CreateObject response body (%d bytes): %s", len(response), _HexDump(response))
 
-        if len(response) < 10:
-            raise S7ConnectionError("CreateObject response too short")
+            if len(response) < 10:
+                raise S7ConnectionError("CreateObject response too short")
 
-        # Response header is 10 bytes: opcode(1)+reserved(2)+func(2)+reserved(2)+seq(2)+transport(1).
-        # Responses do NOT carry a SessionId field (unlike requests which are 14 bytes).
-        resp_opcode = response[0]
-        resp_func = struct.unpack_from(">H", response, 3)[0]
-        resp_seq = struct.unpack_from(">H", response, 7)[0]
-        resp_transport = response[9]
+            # Response header is 10 bytes: opcode(1)+reserved(2)+func(2)+reserved(2)+seq(2)+transport(1).
+            # Responses do NOT carry a SessionId field (unlike requests which are 14 bytes).
+            resp_opcode = response[0]
+            resp_func = struct.unpack_from(">H", response, 3)[0]
+            resp_seq = struct.unpack_from(">H", response, 7)[0]
+            resp_transport = response[9]
 
-        offset = 10
-        return_value, consumed = decode_uint64_vlq(response, offset)
-        offset += consumed
-        if offset >= len(response):
-            raise S7ConnectionError("CreateObject response truncated before ObjectIdCount")
-        object_id_count = response[offset]
-        offset += 1
-        object_ids: list[int] = []
-        for _ in range(object_id_count):
-            obj_id, consumed = decode_uint32_vlq(response, offset)
+            offset = 10
+            return_value, consumed = decode_uint64_vlq(response, offset)
             offset += consumed
-            object_ids.append(obj_id)
+            if offset >= len(response):
+                raise S7ConnectionError("CreateObject response truncated before ObjectIdCount")
+            object_id_count = response[offset]
+            offset += 1
+            object_ids: list[int] = []
+            for _ in range(object_id_count):
+                obj_id, consumed = decode_uint32_vlq(response, offset)
+                offset += consumed
+                object_ids.append(obj_id)
 
-        if not object_ids:
-            raise S7ConnectionError(_create_object_without_session_message(return_value))
+            if not object_ids:
+                raise S7ConnectionError(_create_object_without_session_message(return_value))
 
-        # First ObjectId is the session; the second is its subscription container.
-        self._session_id = object_ids[0]
-        self._subscription_container_id = object_ids[1] if len(object_ids) > 1 else 0
-        self._protocol_version = version
+            # First ObjectId is the session; the second is its subscription container.
+            self._session_id = object_ids[0]
+            self._subscription_container_id = object_ids[1] if len(object_ids) > 1 else 0
+            self._protocol_version = version
 
-        logger.debug(
-            f"CreateObject response header: opcode=0x{resp_opcode:02X} function=0x{resp_func:04X} "
-            f"seq={resp_seq} transport=0x{resp_transport:02X}"
-        )
-        logger.debug(f"CreateObject response: return_value={return_value} object_ids={[hex(i) for i in object_ids]}")
-        logger.debug(f"Session created: id=0x{self._session_id:08X} ({self._session_id}), version=V{version}")
+            logger.debug(
+                f"CreateObject response header: opcode=0x{resp_opcode:02X} function=0x{resp_func:04X} "
+                f"seq={resp_seq} transport=0x{resp_transport:02X}"
+            )
+            logger.debug(f"CreateObject response: return_value={return_value} object_ids={[hex(i) for i in object_ids]}")
+            logger.debug(f"Session created: id=0x{self._session_id:08X} ({self._session_id}), version=V{version}")
 
-        _log_create_object_return_value(return_value, self._tls_active)
+            _log_create_object_return_value(return_value, self._tls_active)
 
-        # Parse remaining payload (the ResponseObject tree) for session attributes
-        attrs = parse_create_object_attributes(response[offset:])
+            # Parse remaining payload (the ResponseObject tree) for session attributes
+            attrs = parse_create_object_attributes(response[offset:])
+        except ValueError as exc:
+            raise S7ProtocolError(f"Malformed CreateObject response: {exc}") from exc
         self._server_session_version = attrs.server_session_version
         if self._server_session_version is not None:
             logger.info(f"ServerSessionVersion captured ({len(self._server_session_version)} bytes)")

@@ -77,7 +77,8 @@ def compress_blob(text: str, preset: PresetIdentity) -> bytes:
         preset: The preset dictionary to compress against.
 
     Returns:
-        The 6-byte zlib header (magic and dictionary Adler-32) followed by the raw deflate stream.
+        A complete zlib stream: the 6-byte header (magic and dictionary Adler-32), the raw
+        deflate stream and the Adler-32 of ``text``, as a PLC sends it.
 
     Raises:
         ValueError: If ``preset`` is not a known preset dictionary.
@@ -85,7 +86,9 @@ def compress_blob(text: str, preset: PresetIdentity) -> bytes:
     if preset.adler not in ZLIB_DICTIONARIES:  # a PresetIdentity built by hand, not from ZLIB_DICT_IDENTITIES
         raise ValueError(f"Unknown preset dictionary {preset.adler:#010x}")
     compressor = zlib.compressobj(wbits=-15, zdict=ZLIB_DICTIONARIES[preset.adler])
-    return b"\x78\x7d" + preset.adler.to_bytes(4, "big") + compressor.compress(text.encode("utf-8")) + compressor.flush()
+    raw = text.encode("utf-8")
+    trailer = zlib.adler32(raw).to_bytes(4, "big")  # every stream a PLC sends ends with it
+    return b"\x78\x7d" + preset.adler.to_bytes(4, "big") + compressor.compress(raw) + compressor.flush() + trailer
 
 
 @dataclass(frozen=True)

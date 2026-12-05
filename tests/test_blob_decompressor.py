@@ -17,6 +17,9 @@ def test_compress_blob_round_trips_and_rejects_an_unknown_dictionary():
     blob = compress_blob(text, ZLIB_DICT_IDENTITIES[0x3C55436A])
     assert blob[:6] == bytes.fromhex("787d3c55436a")
     assert decompress_blob(blob) == text
+    standard = zlib.decompressobj(zdict=ZLIB_DICTIONARIES[0x3C55436A])
+    assert standard.decompress(blob) == text.encode("utf-8")
+    assert standard.eof and not standard.unused_data  # a complete stream, checksum included
     with pytest.raises(ValueError, match="Unknown preset dictionary 0x12345678"):
         compress_blob(text, PresetIdentity(0x12345678, "LineComm", 0x90000001))
 
