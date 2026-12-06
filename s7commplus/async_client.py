@@ -1807,8 +1807,8 @@ class S7CommPlusAsyncClient(_ClientMethods):
     async def block_properties(self, block: str | int) -> BlockProperties:
         """Read the properties TIA Portal shows for a data block: sizes, times, title, comment and header.
 
-        .. warning:: This method is **experimental** and may change. Verified on two S7-1500
-           (FW V2.9, and FW V3.0 over TLS) for data blocks only.
+        .. warning:: This method is **experimental** and may change. Verified on three S7-1500
+           (FW V1.8 without TLS, FW V2.9 and FW V3.0 over TLS) for data blocks only.
 
         See `S7CommPlusClient.block_properties`.
 

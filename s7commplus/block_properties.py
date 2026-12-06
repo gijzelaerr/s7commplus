@@ -15,12 +15,13 @@ top of the reply, with these attributes:
 - ``Ids.BLOCK_IDENT_ES`` (2449): a BLOB holding the ``IdentES`` document, compressed against a
   preset dictionary, whose ``HeaderData`` carries the author, family, user-defined ID and version
 
-Source: replies from two S7-1500, FW V2.9 and FW V3.0 over TLS, compared with
+Source: replies from S7-1500s on FW V2.9 and FW V3.0 over TLS, compared with
 TIA Portal's block "Properties" dialog. The two title and comment keys seen,
 1032 and 1034, were German and English texts, de-DE (1031) and en-US (1033) plus
 one. The CPU comment of an S7-1500 FW V2.9 in tests/test_s7_codec.py, key 1034
 with an English text, fits the same rule. Not verified on
-an S7-1200 or on any block other than a DB.
+an S7-1200 or on any block other than a DB. An S7-1500 on FW V1.8 without TLS returns the same
+attributes, its title and comment in a single language.
 
 The reply also carries an attribute 8201, a Timestamp about 0.1 s after the last
 load, whose meaning is unknown; it is not decoded.
