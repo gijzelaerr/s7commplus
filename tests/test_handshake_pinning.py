@@ -209,6 +209,23 @@ def test_async_create_object_matches_the_recording(name: str) -> None:
     assert _async_create(CREATE_REPLIES[name]) == _GOLDEN[f"create_object-{name}"]["async"]
 
 
+@pytest.mark.parametrize("create", [_sync_create, _async_create], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    ("cut", "reason"),
+    [
+        (3, "Not enough data for S7CommPlus header"),
+        (14, "Unexpected end of VLQ data"),  # inside the ReturnValue
+        (17, "Unexpected end of VLQ data"),  # inside the ObjectIds
+        (25, "Unexpected end of VLQ data"),  # inside the attribute tree
+    ],
+)
+def test_truncated_create_object_reply_raises_a_protocol_error(
+    create: Callable[[bytes], dict[str, Any]], cut: int, reason: str
+) -> None:
+    result = create(CREATE_OBJECT_RESPONSE[:cut])["result"]
+    assert result == f"S7ProtocolError: Malformed CreateObject response: {reason}"
+
+
 @pytest.mark.parametrize("case", list(SETUP_CASES))
 def test_sync_session_setup_matches_the_recording(case: str) -> None:
     assert _sync_setup(case) == _GOLDEN[f"session_setup-{case}"]["sync"]
