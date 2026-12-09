@@ -1,18 +1,22 @@
 CHANGES
 =======
 
-0.9.0 (unreleased)
+0.9.0 (2026-12-09)
 ------------------
 
 New ways to read what a PLC holds: the CPU's identification and clock, a data
 block's properties, and the TIA Portal comments of every variable. `browse()`
 gives the right offsets for arrays of WSTRING and for arrays of structs in
-optimized DBs, and password logins without TLS behave on more S7-1500s.
+optimized DBs, S7-1500 CPUs that advertise no SessionKey connect without TLS,
+and a wrong password without TLS is refused. Python 3.11 is now the minimum.
 
 ### Upgrading from 0.8.1
 
 Most applications need no changes. Check the following if you use them:
 
+* s7commplus now needs Python 3.11 or newer. Python 3.10 stopped receiving
+  security fixes in October 2026. On Python 3.10, pip keeps installing 0.8.1
+  (#280).
 * `BlockInterface.kind` is typed `str | None` instead of `SourceKind | None`.
   Its values are unchanged, and `SourceKind` still lists the kinds recognized.
   Code that passes `kind` where a `SourceKind` is expected needs a check against
@@ -26,6 +30,12 @@ Most applications need no changes. Check the following if you use them:
 
 ### New features
 
+* `s7commplus info` prints the PLC's module, article number, firmware, CPU
+  state, protocol, TLS, SessionKey, protection level and OMS versions, also as
+  `--json`. `Client.device_info` and `Client.session_key_fingerprint` (also on
+  `AsyncClient`), `DeviceInfo` and `parse_device_string` are new. A
+  CreateObject status such as `SESSION_PRE_LEGITIMIZED` is logged at INFO, not
+  as a warning (#260).
 * `read_identification()` on both clients returns a `PlcIdentification`: the
   CPU's serial number, full firmware version, hardware revision, plant
   designation, location, installation date, additional information and module
@@ -62,11 +72,11 @@ Most applications need no changes. Check the following if you use them:
   `S7AuthenticationError` for a wrong password that the PLC refuses with the
   failure flag clear, as a CPU 1512C-1 PN FW V2.9 does. It used to connect
   without the access the password should give (#34, #267).
-* On a V1 SessionKey session without TLS, `connect(password=...)` no longer
-  fails on an S7-1500 that reports the session as already legitimized. A CPU
-  1517-3 PN/DP FW V3.1 without access protection refused the unexpected
-  legitimation with -351 and dropped the session. The password is now not sent,
-  and a warning says so if the PLC still restricts access (#34, #277).
+* S7-1500 CPUs that advertise no SessionKey, seen on FW V1.8.4, connect
+  without TLS: the client probes the bundled S7-1500 keys, as TIA Portal uses
+  that key (#258).
+* `read_alarms()` works on S7-1500 CPUs with FW V1.8, which send alarm
+  associated values as type-safe BLOBs with flags 0x83 (#259).
 * `set_plc_time()` on an S7-1200 without TLS no longer raises
   `S7ReturnValueError` after the PLC set its clock: the client now reads the
   ReturnValue first in an S7-1200's SetVariable reply (#265).
