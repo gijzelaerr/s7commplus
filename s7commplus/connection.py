@@ -421,6 +421,7 @@ class S7CommPlusConnection(SessionCore):
         # ServerSession.Role from the CreateObject response; the
         # 0x20000000 bit marks a PLC that runs a secured session.
         self._server_session_role: Optional[int] = None
+        self._session_pre_legitimized = False
         self._server_session_roles: Optional[int] = None
 
         # 20-byte session challenge from CreateObject response, used
@@ -740,11 +741,10 @@ class S7CommPlusConnection(SessionCore):
                     self._session_activate()
                 else:
                     logger.info("Skipping the address-323 session activation for %s", self._v1_session_key_family)
-                if self._connect_password:
+                legitimate = self._wants_post_auth_legitimation(self._connect_password)
+                if legitimate:
                     self._post_auth_legitimation(password=self._connect_password)
-                else:
-                    logger.info("No PLC password supplied; skipping post-auth legitimation")
-                self._skip_integrity_ids_after_legitimation(legitimated=bool(self._connect_password))
+                self._skip_integrity_ids_after_legitimation(legitimated=legitimate)
 
             # Only a session that completed setup answers attribute reads; the
             # V1-initial band falls back to legacy PUT/GET and never gets here.
@@ -752,6 +752,7 @@ class S7CommPlusConnection(SessionCore):
                 self._protection_level = self._get_effective_protection_level()
                 if self._protection_level is not None:
                     logger.info(f"PLC reports protection level: {self._protection_level}")
+                self._warn_if_password_unused(self._connect_password)
                 oms_versions = self.session_oms_version
                 if oms_versions is not None:
                     system_oms, project_oms = oms_versions
