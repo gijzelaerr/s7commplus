@@ -55,8 +55,8 @@ Continuous integration
 ----------------------
 
 Every pull request runs ``quality`` (type checks, lint, docs, build and
-package checks) and the test matrix: Python 3.10 and 3.14 on two Ubuntu and two
-Windows images, and on macOS one Python per image (``macos-15`` with 3.10,
+package checks) and the test matrix: Python 3.11 and 3.14 on two Ubuntu and two
+Windows images, and on macOS one Python per image (``macos-15`` with 3.11,
 ``macos-26`` with 3.14), because GitHub runs few macOS jobs at a time. Branch
 protection on ``master`` requires all of these checks, so auto-merge waits
 for them. A new push to a pull request cancels its previous run.

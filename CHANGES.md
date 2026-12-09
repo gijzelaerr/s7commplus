@@ -1,6 +1,105 @@
 CHANGES
 =======
 
+0.9.0 (2026-12-09)
+------------------
+
+New ways to read what a PLC holds: the CPU's identification and clock, a data
+block's properties, and the TIA Portal comments of every variable. `browse()`
+gives the right offsets for arrays of WSTRING and for arrays of structs in
+optimized DBs, S7-1500 CPUs that advertise no SessionKey connect without TLS,
+and a wrong password without TLS is refused. Python 3.11 is now the minimum.
+
+### Upgrading from 0.8.1
+
+Most applications need no changes. Check the following if you use them:
+
+* s7commplus now needs Python 3.11 or newer. Python 3.10 stopped receiving
+  security fixes in October 2026. On Python 3.10, pip keeps installing 0.8.1
+  (#280).
+* `BlockInterface.kind` is typed `str | None` instead of `SourceKind | None`.
+  Its values are unchanged, and `SourceKind` still lists the kinds recognized.
+  Code that passes `kind` where a `SourceKind` is expected needs a check against
+  `get_args(SourceKind)` or a `cast` (#237).
+* In a standard-access DB, the `opt_address` of the elements of an array of
+  structs changes (`GT_Array_Std.FlagArr[1].Flag` goes from 180 to 179). Use
+  `nonopt_address` for standard-access DBs: `opt_address` does not describe
+  their bytes (#271).
+* `connect()` raises `S7ProtocolError` instead of `ValueError` when the PLC's
+  CreateObject reply is malformed (#273).
+
+### New features
+
+* `s7commplus info` prints the PLC's module, article number, firmware, CPU
+  state, protocol, TLS, SessionKey, protection level and OMS versions, also as
+  `--json`. `Client.device_info` and `Client.session_key_fingerprint` (also on
+  `AsyncClient`), `DeviceInfo` and `parse_device_string` are new. A
+  CreateObject status such as `SESSION_PRE_LEGITIMIZED` is logged at INFO, not
+  as a warning (#260).
+* `read_identification()` on both clients returns a `PlcIdentification`: the
+  CPU's serial number, full firmware version, hardware revision, plant
+  designation, location, installation date, additional information and module
+  name. `get_plc_time()` and `set_plc_time()` read and set the PLC clock.
+  `s7commplus info` shows the identification, and the new `s7commplus time`
+  command reads the clock or sets it with `--set`. `auto_reconnect` retries
+  `read_identification` and `get_plc_time` too (#262).
+* `block_properties()` on both clients returns a `BlockProperties`
+  (experimental): a data block's name, number, language, load and work memory,
+  modification and last-load times, multi-language title and comment, and
+  header author, family, user-defined ID and version (#275).
+* `get_comments()` on both clients (experimental) returns the TIA Portal
+  comments of every data block and process area as a `Comments` mapping, keyed
+  by the names `browse()` returns. `Comments.find()` falls back to the comment
+  of the array or field a variable belongs to, and `Comments.languages()` gives
+  the text `find()` would for each language. It runs on TLS sessions and on
+  `legacy_s7_1500` SessionKey sessions (#237, #274). Comments resolve in linear
+  time, so large data blocks with many comments are fast (#263).
+* Password legitimation over TLS picks a mode for SINUMERIK ONE order numbers
+  (`6FC5 5xx`), treated as an S7-1500. Not yet confirmed on a device (#266,
+  #268).
+* For the emulator and lower-level work: `blob_decompressor.compress_blob()`
+  compresses a document against a preset dictionary and ends it with the
+  Adler-32 trailer a PLC sends (#237, #273). `BlockInterface.from_streams()`,
+  `BlockInterface.from_tag_xml()`, `Member.typed_block`,
+  `Server.add_explore_document()`, `typeinfo.PROCESS_AREAS`,
+  `codec.encode_pvalue_sparse_blobs()` and `codec.encode_pvalue_sparse_wstrings()`
+  are new. The emulator answers an EXPLORE of a data block's RID with the
+  block's properties (#237, #275).
+
+### Bug fixes and hardening
+
+* On a V1 SessionKey session without TLS, `connect(password=...)` raises
+  `S7AuthenticationError` for a wrong password that the PLC refuses with the
+  failure flag clear, as a CPU 1512C-1 PN FW V2.9 does. It used to connect
+  without the access the password should give (#34, #267).
+* S7-1500 CPUs that advertise no SessionKey, seen on FW V1.8.4, connect
+  without TLS: the client probes the bundled S7-1500 keys, as TIA Portal uses
+  that key (#258).
+* `read_alarms()` works on S7-1500 CPUs with FW V1.8, which send alarm
+  associated values as type-safe BLOBs with flags 0x83 (#259).
+* `set_plc_time()` on an S7-1200 without TLS no longer raises
+  `S7ReturnValueError` after the PLC set its clock: the client now reads the
+  ReturnValue first in an S7-1200's SetVariable reply (#265).
+* `explore()` keeps its attribute list on a `legacy_s7_1500` session. A CPU
+  1512SP F-1 PN FW V1.8 reset the connection on the V1 layout (#274).
+* `browse()` reports the right offsets for the elements of an array of WSTRING,
+  which were spaced as if it were an array of STRING (#269).
+* `browse()` gives the right `opt_address` for the elements of an array of
+  structs in an optimized DB when the struct is smaller there than in a
+  standard-access DB, such as a struct of one Bool. The elements could overlap
+  the members after the array (#271).
+* Negative signed VLQs are encoded in the shortest form, as the PLC sends them.
+  The most negative value of each length, such as -64 or -8192, got one byte
+  more than it needs (#272).
+
+### Documentation
+
+* A "Comments" section in the data access guide shows `get_comments()` and how
+  `Comments.find()` falls back (#237).
+* The API reference documents `iter_preset_streams`, `iter_preset_headers`,
+  `decompress_blob`, `find_and_decompress`, `PresetStream` and `PresetIdentity`
+  (#273).
+
 0.8.1 (2026-11-30)
 ------------------
 
