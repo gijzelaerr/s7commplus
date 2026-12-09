@@ -464,8 +464,11 @@ class TestClientServerIntegration:
         [
             # ExploreId=thePLCProgram (UInt32), RequestId, recursive/flag/parents/filters, 0 attributes, 5-byte trailer
             (None, "000000030001010000000000000000"),
-            # Same layout with 2 attributes, InterfaceDescription (2544) and LineComments (2546), as VLQ
-            ([2544, 2546], "00000003000101000002937093720000000000"),
+            # Same layout with 2 attributes, as VLQ
+            (
+                [Ids.DATA_INTERFACE_INTERFACE_DESCRIPTION, Ids.DATA_INTERFACE_LINE_COMMENTS],
+                "00000003000101000002937093720000000000",
+            ),
         ],
         ids=["all-attributes", "attribute-filter"],
     )
@@ -676,8 +679,11 @@ class TestAsyncClientServerIntegration:
         [
             # ExploreId=thePLCProgram (UInt32), RequestId, recursive/flag/parents/filters, 0 attributes, 5-byte trailer
             (None, "000000030001010000000000000000"),
-            # Same layout with 2 attributes, InterfaceDescription (2544) and LineComments (2546), as VLQ
-            ([2544, 2546], "00000003000101000002937093720000000000"),
+            # Same layout with 2 attributes, as VLQ
+            (
+                [Ids.DATA_INTERFACE_INTERFACE_DESCRIPTION, Ids.DATA_INTERFACE_LINE_COMMENTS],
+                "00000003000101000002937093720000000000",
+            ),
         ],
         ids=["all-attributes", "attribute-filter"],
     )

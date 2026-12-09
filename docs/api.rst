@@ -55,6 +55,20 @@ Block interfaces
 
 .. autofunction:: s7commplus.find_preset_stream
 
+.. autofunction:: s7commplus.iter_preset_streams
+
+.. autofunction:: s7commplus.iter_preset_headers
+
+.. autofunction:: s7commplus.decompress_blob
+
+.. autofunction:: s7commplus.find_and_decompress
+
+.. autoclass:: s7commplus.PresetStream
+   :members:
+
+.. autoclass:: s7commplus.PresetIdentity
+   :members:
+
 Comments
 --------
 
