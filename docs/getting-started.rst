@@ -4,7 +4,7 @@ Getting started
 Requirements
 ------------
 
-``s7commplus`` supports Python 3.10 and newer. For normal use, install the
+``s7commplus`` supports Python 3.11 and newer. For normal use, install the
 latest stable release from `PyPI <https://pypi.org/project/s7commplus/>`_:
 
 .. code-block:: console
