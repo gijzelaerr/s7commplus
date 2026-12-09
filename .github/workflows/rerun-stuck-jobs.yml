@@ -4,7 +4,7 @@ name: Rerun stuck jobs
 # "cancelled" with no steps run (macos-26 on 2026-12-01 and on #276). Such a
 # job blocks the merge as a missing required check, so rerun it, at most twice.
 # A job a newer push cancelled is left alone: only the newest run of a branch
-# is rerun.
+# is rerun, and only when no other job failed.
 on:
   workflow_run:
     workflows: [Tests]
@@ -32,10 +32,18 @@ jobs:
             echo "Run $RUN_ID is not the newest Tests run of $BRANCH ($newest); leaving it."
             exit 0
           fi
-          stuck=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
-            -q '[.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0) | .name] | join(", ")')
+          jobs=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100")
+          stuck=$(jq -r '[.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0) | .name] | join(", ")' <<<"$jobs")
           if [ -z "$stuck" ]; then
             echo "No job was cancelled before its first step."
+            exit 0
+          fi
+          # rerun-failed-jobs reruns every failed or cancelled job, so only use it
+          # when the stuck jobs are the only ones: a real failure must not get a
+          # second attempt it could pass by luck.
+          other=$(jq -r '[.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or (.conclusion == "cancelled" and (.steps | length) > 0)) | .name] | join(", ")' <<<"$jobs")
+          if [ -n "$other" ]; then
+            echo "Not rerunning: besides the stuck jobs ($stuck), these did not pass: $other"
             exit 0
           fi
           echo "Rerunning run $RUN_ID (attempt $ATTEMPT) for: $stuck"
