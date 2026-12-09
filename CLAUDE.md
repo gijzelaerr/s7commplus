@@ -11,7 +11,7 @@ protocol used by Siemens S7-1200 and S7-1500 PLCs. It was split out of
 the `snap7` package. Use `python-snap7` for S7-300/400 communication and classic
 PUT/GET access.
 
-The package supports Python 3.10 and newer, S7CommPlus V1, V2 with TLS, and V3,
+The package supports Python 3.11 and newer, S7CommPlus V1, V2 with TLS, and V3,
 with synchronous and asyncio clients plus a server emulator for tests. It has no
 native runtime dependency; `cryptography` is its only runtime dependency.
 
@@ -194,7 +194,7 @@ pytest tests/test_v1_session_key.py
 pytest -m conformance
 ```
 
-Ruff targets Python 3.10 and uses a 130-character line length. MyPy runs in
+Ruff targets Python 3.11 and uses a 130-character line length. MyPy runs in
 strict mode. The normal test suite uses local emulators and fixtures and must
 not require PLC or network access.
 
