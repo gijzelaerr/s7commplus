@@ -1,0 +1,42 @@
+name: Rerun stuck jobs
+
+# GitHub sometimes cancels a macOS job that never got a runner: it ends as
+# "cancelled" with no steps run (macos-26 on 2026-12-01 and on #276). Such a
+# job blocks the merge as a missing required check, so rerun it, at most twice.
+# A job a newer push cancelled is left alone: only the newest run of a branch
+# is rerun.
+on:
+  workflow_run:
+    workflows: [Tests]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  rerun:
+    runs-on: ubuntu-latest
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 3
+    steps:
+      - name: Rerun jobs cancelled before their first step
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          EVENT: ${{ github.event.workflow_run.event }}
+        run: |
+          newest=$(gh run list --workflow Tests --branch "$BRANCH" --event "$EVENT" --limit 1 --json databaseId -q '.[0].databaseId')
+          if [ "$newest" != "$RUN_ID" ]; then
+            echo "Run $RUN_ID is not the newest Tests run of $BRANCH ($newest); leaving it."
+            exit 0
+          fi
+          stuck=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
+            -q '[.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0) | .name] | join(", ")')
+          if [ -z "$stuck" ]; then
+            echo "No job was cancelled before its first step."
+            exit 0
+          fi
+          echo "Rerunning run $RUN_ID (attempt $ATTEMPT) for: $stuck"
+          gh api -X POST "repos/$GH_REPO/actions/runs/$RUN_ID/rerun-failed-jobs"
