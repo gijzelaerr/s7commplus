@@ -70,6 +70,7 @@ from .protocol import (
     Opcode,
     ProtocolVersion,
     ReturnValue,
+    ServiceResult,
 )
 from .v1_session_key.keys import KeyFamily
 from .vlq import decode_uint32_vlq, decode_uint64_vlq, encode_uint32_vlq
@@ -442,6 +443,7 @@ class SessionCore:
     _session_challenge: Optional[bytes]
     _server_session_role: Optional[int]
     _server_session_roles: Optional[int]
+    _session_pre_legitimized: bool
     _session_key_fingerprint_override: Optional[str]
     _v1_session_key_public_key: bytes
     _notification_frames: deque[bytes]
@@ -758,6 +760,9 @@ class SessionCore:
         logger.debug(f"Session created: id=0x{self._session_id:08X} ({self._session_id}), version=V{version}")
 
         _log_create_object_return_value(return_value, self._tls_active)
+        self._session_pre_legitimized = (
+            return_value != 0 and ReturnValue.from_int(return_value).code == ServiceResult.SESSION_PRE_LEGITIMIZED
+        )
 
         # Parse remaining payload (the ResponseObject tree) for session attributes
         attrs = parse_create_object_attributes(response[offset:])
@@ -1172,6 +1177,32 @@ class SessionCore:
         payload = _build_v1_legitimation_payload(self._session_id, self._sequence_number, blob, self._v1_session_key_family)
         return payload, _v1_legitimation_integrity_tail(self._v1_session_key_family)
 
+    def _wants_post_auth_legitimation(self, password: str) -> bool:
+        """Say whether the V1 path writes the legitimation blob after the SessionKey setup.
+
+        Not without a password, and not when CreateObject answered
+        ``SESSION_PRE_LEGITIMIZED``: a CPU 1517-3 PN/DP on FW V3.1 without
+        access protection says so, and refuses a legitimation it did not ask
+        for with an integrity error (-351) and then drops the session (#34).
+        """
+        if not password:
+            logger.info("No PLC password supplied; skipping post-auth legitimation")
+            return False
+        if self._session_pre_legitimized:
+            logger.info("PLC reports the session as already legitimized; the password is not used")
+            return False
+        return True
+
+    def _warn_if_password_unused(self, password: str) -> None:
+        """Warn when a password went unused on a pre-legitimized session that still restricts access."""
+        if not (password and self._session_pre_legitimized and self._protection_level is not None):
+            return
+        if self._protection_level > AccessLevel.FULL_ACCESS:
+            logger.warning(
+                f"PLC reported the session as already legitimized, so the password was not sent, "
+                f"but it restricts access (protection level {self._protection_level})"
+            )
+
     def _skip_integrity_ids_after_legitimation(self, legitimated: bool = False) -> None:
         """Skip IntegrityIds after the session setup of an S7-1200 (key family 01).
 
@@ -1562,6 +1593,7 @@ class SessionCore:
         self._public_key_fingerprint = None
         self._server_session_role = None
         self._server_session_roles = None
+        self._session_pre_legitimized = False
         self._session_challenge = None
         self._session_key = None
         self._v1_session_key_public_key = b""

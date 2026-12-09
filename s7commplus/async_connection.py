@@ -157,6 +157,7 @@ class S7CommPlusAsyncConnection(SessionCore):
         # ServerSession.Role from the CreateObject response; the
         # 0x20000000 bit marks a PLC that runs a secured session.
         self._server_session_role: Optional[int] = None
+        self._session_pre_legitimized = False
         self._server_session_roles: Optional[int] = None
         self._session_key: Optional[bytes] = None
         self._v1_session_key_public_key: bytes = b""
@@ -363,15 +364,15 @@ class S7CommPlusAsyncConnection(SessionCore):
                     await self._session_activate()
                 else:
                     logger.info("Skipping the address-323 session activation for %s", self._v1_session_key_family)
-                if p["password"]:
+                legitimate = self._wants_post_auth_legitimation(p["password"])
+                if legitimate:
                     await self._post_auth_legitimation(p["password"])
-                else:
-                    logger.info("No PLC password supplied; skipping post-auth legitimation")
-                self._skip_integrity_ids_after_legitimation(legitimated=bool(p["password"]))
+                self._skip_integrity_ids_after_legitimation(legitimated=legitimate)
 
             self._protection_level = await self._get_effective_protection_level()
             if self._protection_level is not None:
                 logger.info(f"PLC reports protection level: {self._protection_level}")
+            self._warn_if_password_unused(p["password"])
             oms_versions = self.session_oms_version
             if oms_versions is not None:
                 system_oms, project_oms = oms_versions
