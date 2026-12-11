@@ -200,6 +200,82 @@ class TestVlqRangeChecks:
         assert decode_uint32_vlq(bytes.fromhex("8000")) == (0, 2)
 
 
+@pytest.mark.parametrize(
+    "encode, decode, value, wire",
+    [
+        # Bytes produced by the loop-based implementation before the unrolled rewrite.
+        (encode_uint32_vlq, decode_uint32_vlq, 0x10000000, "8180808000"),
+        (encode_uint32_vlq, decode_uint32_vlq, 0xFFFFFFFF, "8fffffff7f"),
+        (encode_int32_vlq, decode_int32_vlq, 0x3F, "3f"),
+        (encode_int32_vlq, decode_int32_vlq, 0x40, "8040"),
+        (encode_int32_vlq, decode_int32_vlq, 0x2000, "80c000"),
+        (encode_int32_vlq, decode_int32_vlq, 0x100000, "80c08000"),
+        (encode_int32_vlq, decode_int32_vlq, 0x8000000, "80c0808000"),
+        (encode_int32_vlq, decode_int32_vlq, -0x80000000, "f880808000"),
+        (encode_int32_vlq, decode_int32_vlq, 0x7FFFFFFF, "87ffffff7f"),
+        (encode_uint64_vlq, decode_uint64_vlq, 0x10000000, "8180808000"),
+        (encode_uint64_vlq, decode_uint64_vlq, 0x80000000000000, "c080808080808000"),
+        (encode_uint64_vlq, decode_uint64_vlq, 0xFFFFFFFFFFFFFF, "ffffffffffffff7f"),
+        (encode_uint64_vlq, decode_uint64_vlq, 0x100000000000000, "80c080808080808000"),
+        (encode_uint64_vlq, decode_uint64_vlq, 0xFFFFFFFFFFFFFFFF, "ffffffffffffffffff"),
+        (encode_int64_vlq, decode_int64_vlq, 0x8000000, "80c0808000"),
+        (encode_int64_vlq, decode_int64_vlq, 0x7FFFFFFFFFFFFF, "bfffffffffffff7f"),
+        (encode_int64_vlq, decode_int64_vlq, 0x80000000000000, "80a080808080808000"),
+        (encode_int64_vlq, decode_int64_vlq, -0x8000000000000000, "c08080808080808000"),
+        (encode_int64_vlq, decode_int64_vlq, 0x7FFFFFFFFFFFFFFF, "bfffffffffffffffff"),
+    ],
+)
+def test_length_edges_match_known_bytes(
+    encode: Callable[[int], bytes], decode: Callable[[bytes], tuple[int, int]], value: int, wire: str
+) -> None:
+    assert encode(value) == bytes.fromhex(wire)
+    assert decode(bytes.fromhex(wire)) == (value, len(wire) // 2)
+
+
+@pytest.mark.parametrize(
+    "encode, decode, value, short, long",
+    [
+        (encode_int32_vlq, decode_int32_vlq, -0x40, "40", "ff40"),
+        (encode_int32_vlq, decode_int32_vlq, -0x2000, "c000", "ffc000"),
+        (encode_int32_vlq, decode_int32_vlq, -0x100000, "c08000", "ffc08000"),
+        (encode_int32_vlq, decode_int32_vlq, -0x8000000, "c0808000", "ffc0808000"),
+        (encode_int64_vlq, decode_int64_vlq, -0x40, "40", "ff40"),
+        (encode_int64_vlq, decode_int64_vlq, -0x2000, "c000", "ffc000"),
+        (encode_int64_vlq, decode_int64_vlq, -0x100000, "c08000", "ffc08000"),
+        (encode_int64_vlq, decode_int64_vlq, -0x8000000, "c0808000", "ffc0808000"),
+        (encode_int64_vlq, decode_int64_vlq, -0x80000000000000, "c080808080808000", "ffe080808080808000"),
+    ],
+)
+def test_signed_values_at_a_length_edge_have_two_forms(
+    encode: Callable[[int], bytes], decode: Callable[[bytes], tuple[int, int]], value: int, short: str, long: str
+) -> None:
+    """At -2**(7k-1) a signed VLQ has a short form, which we send, and a long form one byte longer; both decode.
+
+    Both forms were tested against an S7-1500 (FW V2.9): it accepts both on write, and its reads return the short
+    form. The PLC test covered every DInt row here, and LInt only at -64 and -2**55.
+    """
+    assert encode(value) == bytes.fromhex(short)
+    assert decode(bytes.fromhex(short)) == (value, len(short) // 2)
+    assert decode(bytes.fromhex(short + "bb")) == (value, len(short) // 2)
+    assert decode(bytes.fromhex(long)) == (value, len(long) // 2)
+
+
+@pytest.mark.parametrize(
+    "decode, wire",
+    [
+        (decode_uint32_vlq, "80808080"),
+        (decode_int32_vlq, "80808080"),
+        (decode_uint64_vlq, "80808080"),
+        (decode_int64_vlq, "80808080"),
+        (decode_uint64_vlq, "8080808080808080"),
+        (decode_int64_vlq, "8080808080808080"),
+    ],
+)
+def test_truncated_long_values_raise_value_error(decode: Callable[[bytes], tuple[int, int]], wire: str) -> None:
+    with pytest.raises(ValueError, match="Unexpected end"):
+        decode(bytes.fromhex(wire))
+
+
 def _shortest_signed_length(value: int, max_groups: int) -> int:
     """The number of 7-bit groups a signed VLQ needs: k groups hold -64 * 128**(k - 1) .. 64 * 128**(k - 1) - 1."""
     for k in range(1, max_groups + 1):
