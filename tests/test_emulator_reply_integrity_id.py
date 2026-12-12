@@ -255,9 +255,8 @@ def test_keyed_family_00_set_variable_reply_ends_with_the_reply_id() -> None:
     server = _keyed_server(KeyFamily.S7_1500)
     payload = with_id(_build_set_variable_payload(SESSION, 1830, b"\x00\x14\x00\x01\xff"), 4, 3)
     reply = _keyed_reply(server, FunctionCode.SET_VARIABLE, 5, payload)
-    # The emulator refuses this address; its return value still comes first.
-    assert reply[10:].endswith(b"\x08" + bytes(4))
-    assert not reply[10:].startswith(b"\x08")
+    # The emulator refuses this address (return value 0x04B1); the return value still comes first.
+    assert reply[10:] == bytes.fromhex("8931" + "08" + "00000000")
 
 
 def test_keyed_family_00_activation_reply_ends_with_twice_the_sequence_number() -> None:
@@ -271,8 +270,8 @@ def test_keyed_family_00_get_var_substreamed_reply_ends_with_the_reply_id() -> N
     server = _keyed_server(KeyFamily.S7_1500)
     payload = with_id(_build_get_var_substreamed_payload(SESSION, 1842), 4, 1)
     reply = _keyed_reply(server, FunctionCode.GET_VAR_SUBSTREAMED, 4, payload)
-    assert reply[10:].startswith(b"\x00")
-    assert reply[10:].endswith(b"\x05" + bytes(4))
+    # Return value 0, the zero marker, an empty BLOB, the id 5 (read id 1 at sequence 4), four zero bytes.
+    assert reply[10:] == bytes.fromhex("0000100200" + "05" + "00000000")
 
 
 @pytest.mark.parametrize(
