@@ -210,18 +210,81 @@ def test_keyed_legitimation_reply_ends_like_a_cpu_1211c() -> None:
     assert _keyed_reply(server, FunctionCode.SET_VAR_SUBSTREAMED, 3, payload)[10:] == bytes.fromhex("000300000000")
 
 
-@pytest.mark.parametrize("family", [KeyFamily.S7_1500, KeyFamily.S7_1200])
-def test_keyed_read_reply_ends_with_the_reply_id(family: KeyFamily) -> None:
-    server = _keyed_server(family)
+def test_keyed_family_01_read_reply_ends_with_the_reply_id() -> None:
+    server = _keyed_server(KeyFamily.S7_1200)
     payload = with_id(_build_read_payload([(1, 2, 4)], ProtocolVersion.V1), 4, 63)
     reply = _keyed_reply(server, FunctionCode.GET_MULTI_VARIABLES, 66, payload)
     assert reply[10:] == bytes.fromhex("000100140004020304050000") + encode_uint32_vlq(129)
 
 
-def test_keyed_activation_reply_leads_with_twice_the_sequence_number() -> None:
+# -- Key family 00 (#289) --
+#
+# A CPU 1512SP F-1 PN FW V1.8.4 and a CPU 1511-1 PN FW V2.9.9 end every captured
+# GetMultiVariables, SetMultiVariables, SetVariable and GetVarSubstreamed reply with the
+# IntegrityId and four zero bytes, after a body that starts with the return value
+# (lean-s7commplus docs/plans/implementation.md, "Captured on 2026-12-06"). The ids are
+# lean-s7commplus's captured pairs (CAPTURED above); the bodies are the emulator's own.
+
+
+def test_keyed_family_00_read_reply_ends_like_a_cpu_1512sp() -> None:
+    """CPU 1512SP F-1 PN FW V1.8.4: read id 2 at sequence 6 answered with 8."""
+    server = _keyed_server(KeyFamily.S7_1500)
+    payload = with_id(_build_read_payload([(1, 2, 4)], ProtocolVersion.V1), 4, 2)
+    reply = _keyed_reply(server, FunctionCode.GET_MULTI_VARIABLES, 6, payload)
+    assert reply[10:] == bytes.fromhex("000100140004020304050000" + "08" + "00000000")
+
+
+def test_keyed_family_00_write_reply_starts_with_the_return_value() -> None:
+    """CPU 1512SP F-1 PN FW V1.8.4: write id 3 at sequence 4 answered with 7 (#289)."""
+    server = _keyed_server(KeyFamily.S7_1500)
+    payload = with_id(_build_write_payload([(1, 0, b"\x2a", DataType.BLOB)], ProtocolVersion.V1), 4, 3)
+    reply = _keyed_reply(server, FunctionCode.SET_MULTI_VARIABLES, 4, payload)
+    # Return value 0, the end of the item error list, the id, four zero bytes.
+    assert reply[10:] == bytes.fromhex("0000" + "07" + "00000000")
+
+
+def test_keyed_family_00_write_reply_with_a_two_byte_id() -> None:
+    server = _keyed_server(KeyFamily.S7_1500)
+    payload = with_id(_build_write_payload([(1, 0, b"\x2a", DataType.BLOB)], ProtocolVersion.V1), 4, 63)
+    reply = _keyed_reply(server, FunctionCode.SET_MULTI_VARIABLES, 66, payload)
+    assert reply[10:] == bytes.fromhex("0000") + encode_uint32_vlq(129) + bytes(4)
+
+
+def test_keyed_family_00_set_variable_reply_ends_with_the_reply_id() -> None:
+    """CPU 1512SP F-1 PN FW V1.8.4 renewal: SetVariable id 3 at sequence 5 answered with 8."""
+    server = _keyed_server(KeyFamily.S7_1500)
+    payload = with_id(_build_set_variable_payload(SESSION, 1830, b"\x00\x14\x00\x01\xff"), 4, 3)
+    reply = _keyed_reply(server, FunctionCode.SET_VARIABLE, 5, payload)
+    # The emulator refuses this address (return value 0x04B1); the return value still comes first.
+    assert reply[10:] == bytes.fromhex("8931" + "08" + "00000000")
+
+
+def test_keyed_family_00_activation_reply_ends_with_twice_the_sequence_number() -> None:
+    """CPU 1512SP F-1 PN FW V1.8.4: the activation at sequence 2 is answered with id 4, after the return value."""
     server = _keyed_server(KeyFamily.S7_1500)
     payload = with_id(_build_session_activate_payload(SESSION, 2), 3, 0)
-    assert _keyed_reply(server, FunctionCode.SET_VARIABLE, 2, payload)[10:11] == b"\x04"
+    assert _keyed_reply(server, FunctionCode.SET_VARIABLE, 2, payload)[10:] == bytes.fromhex("00" + "04" + "00000000")
+
+
+def test_keyed_family_00_get_var_substreamed_reply_ends_with_the_reply_id() -> None:
+    server = _keyed_server(KeyFamily.S7_1500)
+    payload = with_id(_build_get_var_substreamed_payload(SESSION, 1842), 4, 1)
+    reply = _keyed_reply(server, FunctionCode.GET_VAR_SUBSTREAMED, 4, payload)
+    # Return value 0, the zero marker, an empty BLOB, the id 5 (read id 1 at sequence 4), four zero bytes.
+    assert reply[10:] == bytes.fromhex("0000100200" + "05" + "00000000")
+
+
+@pytest.mark.parametrize(
+    ("function_code", "payload", "tail"),
+    [(r[1], r[2], r[3]) for r in REQUESTS if r[1] in (FunctionCode.EXPLORE, FunctionCode.SET_VAR_SUBSTREAMED)],
+    ids=["EXPLORE", "legitimation"],
+)
+def test_keyed_family_00_keeps_the_uncaptured_layouts(function_code: int, payload: bytes, tail: int) -> None:
+    """No family-00 capture changes these: they end as on family 01."""
+    replies = []
+    for family in (KeyFamily.S7_1500, KeyFamily.S7_1200):
+        replies.append(_keyed_reply(_keyed_server(family), function_code, 66, with_id(payload, tail, 63)))
+    assert replies[0] == replies[1]
 
 
 def test_plcsim_keeps_the_counter() -> None:
@@ -245,6 +308,13 @@ def test_keyed_reply_id_of_a_short_frame_is_none() -> None:
 
 # Where the emulator puts the reply id in a keyed session: "lead", "last", or "fill" (before four zero bytes).
 def _place(family: KeyFamily, function_code: int) -> str:
+    if family == KeyFamily.S7_1500 and function_code in (
+        FunctionCode.GET_MULTI_VARIABLES,
+        FunctionCode.SET_MULTI_VARIABLES,
+        FunctionCode.SET_VARIABLE,
+        FunctionCode.GET_VAR_SUBSTREAMED,
+    ):
+        return "fill"
     if function_code in (FunctionCode.GET_MULTI_VARIABLES, FunctionCode.GET_VAR_SUBSTREAMED, FunctionCode.EXPLORE):
         return "last"
     if function_code == FunctionCode.SET_VAR_SUBSTREAMED:
@@ -328,13 +398,12 @@ def test_sync_client_session_gets_real_reply_ids(keyed_server: S7CommPlusServer)
         recorder = _Recorder(client._connection)
         for _ in range(3):
             assert client.db_read(1, 0, 4) == bytes(range(4))
-        if family == KeyFamily.S7_1200:
-            # The emulator leads family-00 write replies with the id, which the client
-            # reads as the return value (a layout this change keeps): write on family 01.
-            client.db_write(1, 4, b"\xaa\xbb")
-            client.db_write(1, 6, b"\xcc")
+        # Family 00 too (#289): its write reply starts with the return value.
+        client.db_write(1, 4, b"\xaa\xbb")
+        client.db_write(1, 6, b"\xcc")
+        assert client.db_read(1, 4, 3) == b"\xaa\xbb\xcc"
         client.list_datablocks()
-        assert recorder.check(family) >= 4
+        assert recorder.check(family) >= 7
     finally:
         client.disconnect()
 
@@ -349,9 +418,10 @@ async def test_async_client_session_gets_real_reply_ids(keyed_server: S7CommPlus
         recorder = _Recorder(client._connection)
         for _ in range(3):
             assert await client.db_read(1, 0, 4) == bytes(range(4))
-        if family == KeyFamily.S7_1200:
-            await client.db_write(1, 4, b"\xaa\xbb")
-        assert recorder.check(family) >= 3
+        await client.db_write(1, 4, b"\xaa\xbb")
+        await client.db_write(1, 6, b"\xcc")
+        assert await client.db_read(1, 4, 3) == b"\xaa\xbb\xcc"
+        assert recorder.check(family) >= 6
     finally:
         await client.disconnect()
 
