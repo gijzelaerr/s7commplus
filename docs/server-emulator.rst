@@ -80,3 +80,44 @@ TLS emulator
 Pass ``use_tls=True`` plus a PEM certificate and key to ``Server.start``. A
 client connecting to that server must enable TLS and trust the test CA. Keep
 test keys separate from credentials used by real controllers.
+
+Password protection over TLS
+----------------------------
+
+A TLS emulator can report a protection level and check legitimation answers as a
+password-protected S7-1500 or S7-1200 does. All of it is opt-in; without these
+arguments the emulator answers as before.
+
+.. code-block:: python
+
+   from s7commplus import Client, Server
+   from s7commplus.protocol import AccessLevel, ProtocolVersion
+
+   server = Server(
+       protocol_version=ProtocolVersion.V2,
+       device_string="1;6ES7 512-1DK01-0AB0 ;V3.1",
+       protection_level=AccessLevel.HMI_ACCESS,
+       password="secret",
+   )
+   server.start(host="127.0.0.1", port=11020, use_tls=True, tls_cert="cert.pem", tls_key="key.pem")
+   with Client() as client:
+       client.connect("127.0.0.1", port=11020, use_tls=True, tls_ca="cert.pem")
+       client.authenticate("secret")
+       assert client.protection_level == AccessLevel.NONE
+
+- ``device_string`` is sent as element 319 of a Struct ServerSessionVersion, as a
+  real PLC sends it. The client picks the legacy (SHA-1 XOR) or the new
+  (AES-256-CBC) exchange from its firmware version.
+- ``protection_level`` is what each new session reports for
+  ``Ids.EFFECTIVE_PROTECTION_LEVEL``.
+- ``password`` (and ``username`` for the new exchange with a user) is what an
+  answer must match. The emulator serves a fresh 20-byte challenge (or
+  ``session_challenge``), and builds the expected answer with
+  ``build_legacy_response`` or ``build_new_response`` and the session's TLS OMS
+  exporter secret.
+- A right answer lowers the session's level to ``legitimated_level`` (``0`` by
+  default: a CPU 1512SP F-1 PN went from 3 to 0). A wrong one is refused with
+  the return value a real PLC sends: ``0x2605990007CD0016`` for the legacy
+  exchange, ``0x80008318FFFFFF9C`` (access denied) for the new one.
+
+The emulator does not refuse reads or writes at a high protection level.
