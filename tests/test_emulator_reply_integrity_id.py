@@ -5,9 +5,9 @@ sequence number, the S7-1200 challenge read with one plus it) come from lean-s7c
 `replyIntegrityId` (LeanS7CommPlus/KeyedSession.lean, docs/plans/implementation.md,
 "Reply IntegrityId values"), found on about 1,500 captured keyed replies. The request ids,
 sequence numbers and reply ids below are the ones listed there and in its Tests.lean
-(`testReplyIntegrityIds`, `testReplyIntegrityIdSessions`), except TIA Portal's request id 7
-at sequence 12 on the CPU 1211C (answered with 19), which the maintainer quoted from the
-same captures.
+(`testReplyIntegrityIds`, `testReplyIntegrityIdSessions`), except one pair from the task
+that asked for this change: TIA Portal on the CPU 1211C, request id 7 at sequence 12
+answered with 19. Its function is not recorded there; it is checked as a read here.
 """
 
 import struct
@@ -95,7 +95,7 @@ CAPTURED = [
     ("CPU 1211C legitimation", FunctionCode.SET_VAR_SUBSTREAMED, REQUESTS[6][2], 4, 0, 3, 3),
     ("CPU 1211C EXPLORE", FunctionCode.EXPLORE, REQUESTS[3][2], 5, 2, 3, 5),
     ("CPU 1211C write after a skip", FunctionCode.SET_MULTI_VARIABLES, REQUESTS[2][2], 4, 1, 3, 4),
-    ("TIA Portal on the CPU 1211C", FunctionCode.GET_MULTI_VARIABLES, REQUESTS[0][2], 4, 7, 12, 19),
+    ("TIA Portal on the CPU 1211C (function unrecorded)", FunctionCode.GET_MULTI_VARIABLES, REQUESTS[0][2], 4, 7, 12, 19),
     ("CPU 1512SP F-1 PN FW V1.8.4 write", FunctionCode.SET_MULTI_VARIABLES, REQUESTS[2][2], 4, 3, 4, 7),
     ("CPU 1512SP F-1 PN FW V1.8.4 renewal", FunctionCode.SET_VARIABLE, REQUESTS[5][2], 4, 3, 5, 8),
     ("CPU 1512SP F-1 PN FW V1.8.4 read", FunctionCode.GET_MULTI_VARIABLES, REQUESTS[0][2], 4, 2, 6, 8),
@@ -191,8 +191,13 @@ def _keyed_reply(server: S7CommPlusServer, function_code: int, sequence: int, re
     return server._keyed_response(request, response, function_code, counter=99)
 
 
-def test_keyed_family_01_write_reply_matches_a_cpu_1211c() -> None:
-    """A CPU 1211C FW V4.5.2 write with write id 1 at sequence 3 is answered `00 00 04 00000000`."""
+def test_keyed_family_01_write_reply_ends_like_a_cpu_1211c() -> None:
+    """A family-01 write reply: return value, item errors, the id, four zero bytes (#136, #286).
+
+    The value 4 is that of a CPU 1211C FW V4.5.2 write with write id 1 at sequence 3
+    (lean-s7commplus `testReplyIntegrityIdSessions`); the bytes are the layout a CPU 1214C
+    FW V4.2 sent (`00 00 06 00000000`, #136), not a capture of that write.
+    """
     server = _keyed_server(KeyFamily.S7_1200)
     payload = with_id(_build_write_payload([(1, 0, b"\x2a", DataType.BLOB)], ProtocolVersion.V1), 4, 1)
     assert _keyed_reply(server, FunctionCode.SET_MULTI_VARIABLES, 3, payload)[10:] == bytes.fromhex("00000400000000")
