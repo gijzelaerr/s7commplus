@@ -1106,6 +1106,10 @@ class S7CommPlusServer:
         if self._protocol_version >= ProtocolVersion.V2 and req_session_id != 0:
             integrity_id = integrity_id_read if function_code in READ_FUNCTION_CODES else integrity_id_write
             response += encode_uint32_vlq(integrity_id)
+            if function_code in _V2_FILLED_REPLIES and not self._is_session_setup_write(request_data):
+                # Over TLS a real S7-1500 ends its read and write replies with the
+                # IntegrityId, then four zero bytes, as requests end.
+                response += bytes(_V2_REPLY_FILL)
 
         return response, rst
 
@@ -1947,6 +1951,14 @@ class S7CommPlusServer:
 
 #: The error the emulator returns for an item it cannot serve.
 _ITEM_ERROR = 0x8104
+
+#: V2+ (TLS) replies whose IntegrityId a real PLC follows with four zero bytes, as a
+#: request's. Over TLS a CPU 1511-1 PN FW V2.9.9 ended a DB read reply `... 00 00 05 00 00 00 00`
+#: and a DB write reply `00 00 06 00 00 00 00` (2026-11-29; recorded in lean-s7commplus
+#: tls/LeanS7CommPlusTls/Client.lean, whose TLS client requires the four bytes and also read
+#: and wrote a CPU 1512SP F-1 PN FW V3.0.3). Other V2 replies are not changed: no TLS capture.
+_V2_FILLED_REPLIES = frozenset({FunctionCode.GET_MULTI_VARIABLES, FunctionCode.SET_MULTI_VARIABLES})
+_V2_REPLY_FILL = 4
 
 
 # Attribute 8201: a Timestamp an S7-1500 sends with a block about 0.1 s after its last load. Meaning unknown.
