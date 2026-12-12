@@ -154,7 +154,10 @@ def test_stop_closes_a_relayed_connection() -> None:
             sock.sendall(CLASSIC_CR)
             thread.join(5)
             srv.stop()
-            assert sock.recv(1) == b""
+            try:
+                assert sock.recv(1) == b""
+            except ConnectionResetError:
+                pass  # Windows resets a socket closed with unread data; the connection is gone either way
     finally:
         for conn in held:
             conn.close()
