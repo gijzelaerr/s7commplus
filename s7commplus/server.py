@@ -1049,7 +1049,20 @@ class S7CommPlusServer:
         if replied is not None and self._key_family() != _PLCSIM_KEY_FAMILY:
             response_integrity_id = replied
         v1_after_body = self._protocol_version == ProtocolVersion.V1 and self._v1_integrity_id_after_body
-        if v1_after_body and func_code in (
+        if v1_after_body and self._is_s7_1500_key() and func_code in _FAMILY_00_FILLED_REPLIES:
+            # A CPU 1512SP F-1 PN FW V1.8.4 and a CPU 1511-1 PN FW V2.9.9 (key family 00)
+            # end every captured GetMultiVariables, SetMultiVariables, SetVariable and
+            # GetVarSubstreamed reply with the IntegrityId and four zero bytes, after the
+            # body, which starts with the return value (2026-12-06, lean-s7commplus
+            # docs/plans/implementation.md, "Captured on 2026-12-06"). A CPU 1512SP F-1 PN
+            # FW V2.6 answered a write with `00 14 00000000` (_integrity_id_follows_body).
+            # The SetVariable reply already ends with its fill; the others end with the
+            # legacy zero id, which the id and the fill replace.
+            if func_code == FunctionCode.SET_VARIABLE:
+                response = response[:-4] + encode_uint32_vlq(response_integrity_id) + response[-4:]
+            else:
+                response = response[:-1] + encode_uint32_vlq(response_integrity_id) + bytes(4)
+        elif v1_after_body and func_code in (
             FunctionCode.GET_MULTI_VARIABLES,
             FunctionCode.GET_VAR_SUBSTREAMED,
         ):
@@ -2287,6 +2300,12 @@ class S7CommPlusServer:
 
         return self._key_family() == KeyFamily.S7_1200
 
+    def _is_s7_1500_key(self) -> bool:
+        """Whether the configured public key fingerprint is an S7-1500 one (key family 00)."""
+        from .v1_session_key.keys import KeyFamily
+
+        return self._key_family() == KeyFamily.S7_1500
+
     def _build_error_response(self, seq_num: int, session_id: int, function_code: int) -> bytes:
         """Build a generic error response for unsupported function codes."""
         response = bytearray()
@@ -2326,6 +2345,18 @@ _ITEM_ERROR = 0x8104
 #: and wrote a CPU 1512SP F-1 PN FW V3.0.3). Other V2 replies are not changed: no TLS capture.
 _V2_FILLED_REPLIES = frozenset({FunctionCode.GET_MULTI_VARIABLES, FunctionCode.SET_MULTI_VARIABLES})
 _V2_REPLY_FILL = 4
+
+#: SessionKey replies that key family 00 ends with the IntegrityId and four zero bytes
+#: (see `S7CommPlusServer._keyed_response`). Not the legitimation, captured on family 01
+#: only, nor CreateObject, DeleteObject or EXPLORE.
+_FAMILY_00_FILLED_REPLIES = frozenset(
+    {
+        FunctionCode.GET_MULTI_VARIABLES,
+        FunctionCode.SET_MULTI_VARIABLES,
+        FunctionCode.SET_VARIABLE,
+        FunctionCode.GET_VAR_SUBSTREAMED,
+    }
+)
 
 # -- Reply IntegrityId values --
 #
