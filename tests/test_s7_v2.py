@@ -1243,7 +1243,12 @@ class TestAsyncReassembledPayloadErrors:
 
 
 class TestServerResponseIntegrityId:
-    """Test V2 response IntegrityId selection and encoding."""
+    """Test V2 response IntegrityId selection and encoding.
+
+    A request that carries an IntegrityId is answered with that id plus its sequence
+    number (tests/test_emulator_reply_integrity_id.py). The header-only requests here
+    carry none, so their replies keep the counter for their function.
+    """
 
     @staticmethod
     def _request(function_code: int) -> bytes:
@@ -1305,28 +1310,37 @@ class TestServerResponseIntegrityId:
         assert not rst
 
     @staticmethod
-    def _request_with(function_code: int, body: bytes) -> bytes:
-        request = struct.pack(">BHHHHIB", Opcode.REQUEST, 0, function_code, 0, 1, 0x12345678, 0x34) + body
+    def _request_with(function_code: int, body: bytes, sequence: int = 1) -> bytes:
+        request = struct.pack(">BHHHHIB", Opcode.REQUEST, 0, function_code, 0, sequence, 0x12345678, 0x34) + body
         return encode_header(ProtocolVersion.V2, len(request)) + request
 
     def test_v2_db_read_and_write_responses_match_a_tls_capture(self) -> None:
-        """The tails a CPU 1511-1 PN FW V2.9.9 sent over TLS: `00 00 05 00000000` and `00 00 06 00000000`."""
+        """The tails a CPU 1511-1 PN FW V2.9.9 sent over TLS: `00 00 05 00000000` and `00 00 06 00000000`.
+
+        The read had read id 1 at sequence 4 (lean-s7commplus `tlsReplyIntegrityId`). The
+        log does not record the write's sequence number; write id 0 at sequence 6 gives 6.
+        """
         server = S7CommPlusServer(protocol_version=ProtocolVersion.V2)
         server.register_raw_db(1, bytearray(range(16)))
 
+        def with_id(payload: bytes, integrity_id: int) -> bytes:
+            return payload[:-4] + encode_uint32_vlq(integrity_id) + payload[-4:]
+
         read, _ = server._process_request(
-            self._request_with(FunctionCode.GET_MULTI_VARIABLES, _build_read_payload([(1, 2, 4)])),
+            self._request_with(FunctionCode.GET_MULTI_VARIABLES, with_id(_build_read_payload([(1, 2, 4)]), 1), sequence=4),
             0x12345678,
-            integrity_id_read=5,
         )
         assert read is not None
         # ReturnValue, item 1, a BLOB of four bytes, the end of the values and of the errors, the id, the fill.
         assert read[10:] == bytes.fromhex("0001001400040203040500000500000000")
 
         write, _ = server._process_request(
-            self._request_with(FunctionCode.SET_MULTI_VARIABLES, _build_write_payload([(1, 2, b"\xaa\xbb", DataType.BLOB)])),
+            self._request_with(
+                FunctionCode.SET_MULTI_VARIABLES,
+                with_id(_build_write_payload([(1, 2, b"\xaa\xbb", DataType.BLOB)]), 0),
+                sequence=6,
+            ),
             0x12345678,
-            integrity_id_write=6,
         )
         assert write is not None
         assert write[10:] == bytes.fromhex("00000600000000")

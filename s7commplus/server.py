@@ -887,40 +887,8 @@ class S7CommPlusServer:
                                 if oms_secret is not None:
                                     self._session_legitimation(legitimation_session).oms_secret = oms_secret
                         if request_version == ProtocolVersion.V3 and func_code is not None:
-                            response_integrity_id = integrity_id_read if func_code in READ_FUNCTION_CODES else integrity_id_write
-                            v1_after_body = self._protocol_version == ProtocolVersion.V1 and self._v1_integrity_id_after_body
-                            if v1_after_body and func_code in (
-                                FunctionCode.GET_MULTI_VARIABLES,
-                                FunctionCode.GET_VAR_SUBSTREAMED,
-                            ):
-                                # V1 SessionKey PLCs (S7-1200 FW V4.2, S7-1500 FW 2.6,
-                                # PLCSIM) put the IntegrityId after the body, in place
-                                # of the legacy zero id.
-                                response = response[:-1] + encode_uint32_vlq(response_integrity_id)
-                            elif v1_after_body and func_code == FunctionCode.SET_VAR_SUBSTREAMED:
-                                # The legitimation write ends with a four-byte fill; the
-                                # IntegrityId goes before it (as the real PLC and the
-                                # HarpoS7 capture do).
-                                response = response[:-4] + encode_uint32_vlq(response_integrity_id) + response[-4:]
-                            elif v1_after_body and func_code == FunctionCode.SET_MULTI_VARIABLES and self._is_s7_1200_key():
-                                # A CPU 1214C FW V4.2 (key family 01) starts its SetMultiVariables
-                                # reply with the return value and sends the IntegrityId after the
-                                # body, in place of the legacy zero id, then four zero bytes:
-                                # `00 00 06 00000000` for a write that landed (#136). A CPU 1211C
-                                # FW V4.5.2 ends its write replies the same way (2026-12-06,
-                                # lean-s7commplus docs/plans/implementation.md).
-                                response = response[:-1] + encode_uint32_vlq(response_integrity_id) + bytes(4)
-                            elif v1_after_body and func_code == FunctionCode.SET_VARIABLE and self._is_s7_1200_key():
-                                # A CPU 1211C FW V4.5.2 (key family 01) sends the return value, the
-                                # IntegrityId and a four-byte fill.
-                                response = response[:-4] + encode_uint32_vlq(response_integrity_id) + response[-4:]
-                            elif v1_after_body and func_code == FunctionCode.EXPLORE:
-                                # The client keeps legacy EXPLORE payloads whole because the
-                                # IntegrityId follows the body (v1_session_key/ARCHITECTURE.md).
-                                # Its exact position is unverified on real V1 firmware.
-                                response = response + encode_uint32_vlq(response_integrity_id)
-                            else:
-                                response = response[:10] + encode_uint32_vlq(response_integrity_id) + response[10:]
+                            counter = integrity_id_read if func_code in READ_FUNCTION_CODES else integrity_id_write
+                            response = self._keyed_response(data, response, func_code, counter)
                         send_app_frame(
                             response,
                             request_version if request_version == ProtocolVersion.V3 else self._protocol_version,
@@ -971,6 +939,59 @@ class S7CommPlusServer:
             except Exception:
                 pass
             logger.info(f"Client disconnected: {address}")
+
+    def _keyed_response(self, request: bytes, response: bytes, func_code: int, counter: int) -> bytes:
+        """Put the IntegrityId into the reply to a request of a SessionKey (V3) session.
+
+        ``request`` is the request frame without its V3 envelope, ``response`` the reply
+        from :meth:`_process_request`, and ``counter`` the client's counter for the
+        function as the emulator tracks it. Where the id goes depends on the key family
+        and function; its value is what a real PLC sends (``_reply_integrity_id``).
+        """
+        response_integrity_id = counter
+        # Answer with the id a real PLC sends: the request's id plus its sequence number
+        # (_reply_integrity_id). A request without an id keeps the emulator's counter, as
+        # before. So does PLCSIM's key family (03): no capture fixes its values, and this
+        # emulator leads its write replies with the id where PLCSIM puts it after the body
+        # (_integrity_id_follows_body), so the clients read the id as the return value,
+        # which only the counter's 0 on a session's first write passes.
+        replied = _keyed_reply_integrity_id(request)
+        if replied is not None and self._key_family() != _PLCSIM_KEY_FAMILY:
+            response_integrity_id = replied
+        v1_after_body = self._protocol_version == ProtocolVersion.V1 and self._v1_integrity_id_after_body
+        if v1_after_body and func_code in (
+            FunctionCode.GET_MULTI_VARIABLES,
+            FunctionCode.GET_VAR_SUBSTREAMED,
+        ):
+            # V1 SessionKey PLCs (S7-1200 FW V4.2, S7-1500 FW 2.6,
+            # PLCSIM) put the IntegrityId after the body, in place
+            # of the legacy zero id.
+            response = response[:-1] + encode_uint32_vlq(response_integrity_id)
+        elif v1_after_body and func_code == FunctionCode.SET_VAR_SUBSTREAMED:
+            # The legitimation write ends with a four-byte fill; the
+            # IntegrityId goes before it (as the real PLC and the
+            # HarpoS7 capture do).
+            response = response[:-4] + encode_uint32_vlq(response_integrity_id) + response[-4:]
+        elif v1_after_body and func_code == FunctionCode.SET_MULTI_VARIABLES and self._is_s7_1200_key():
+            # A CPU 1214C FW V4.2 (key family 01) starts its SetMultiVariables
+            # reply with the return value and sends the IntegrityId after the
+            # body, in place of the legacy zero id, then four zero bytes:
+            # `00 00 06 00000000` for a write that landed (#136). A CPU 1211C
+            # FW V4.5.2 ends its write replies the same way (2026-12-06,
+            # lean-s7commplus docs/plans/implementation.md).
+            response = response[:-1] + encode_uint32_vlq(response_integrity_id) + bytes(4)
+        elif v1_after_body and func_code == FunctionCode.SET_VARIABLE and self._is_s7_1200_key():
+            # A CPU 1211C FW V4.5.2 (key family 01) sends the return value, the
+            # IntegrityId and a four-byte fill.
+            response = response[:-4] + encode_uint32_vlq(response_integrity_id) + response[-4:]
+        elif v1_after_body and func_code == FunctionCode.EXPLORE:
+            # The client keeps legacy EXPLORE payloads whole because the
+            # IntegrityId follows the body (v1_session_key/ARCHITECTURE.md).
+            # Its exact position is unverified on real V1 firmware.
+            response = response + encode_uint32_vlq(response_integrity_id)
+        else:
+            response = response[:10] + encode_uint32_vlq(response_integrity_id) + response[10:]
+        return response
 
     @staticmethod
     def _protect_v3_fragments(session_key: bytes, pieces: list[bytes]) -> list[bytes]:
@@ -1135,6 +1156,12 @@ class S7CommPlusServer:
         When *rst_after_send* is ``True`` the caller must close the TCP
         socket immediately after transmitting the response — this emulates
         firmware that sends a TCP RST after certain operations.
+
+        In a V2 session the reply's IntegrityId is the request's id plus its
+        sequence number (see ``_reply_integrity_id``). *integrity_id_read* and
+        *integrity_id_write* are the client's counters as the emulator tracks
+        them; a reply to a request that carries no IntegrityId, and every V3
+        reply, still carries the one for its function.
         """
         if len(data) < 4:
             return None, False
@@ -1201,6 +1228,18 @@ class S7CommPlusServer:
 
         if self._protocol_version >= ProtocolVersion.V2 and req_session_id != 0:
             integrity_id = integrity_id_read if function_code in READ_FUNCTION_CODES else integrity_id_write
+            if (
+                self._protocol_version == ProtocolVersion.V2
+                and session_id != 0
+                and not (function_code == FunctionCode.SET_MULTI_VARIABLES and self._is_session_setup_write(request_data))
+            ):
+                # Over TLS the clients send IntegrityIds after the session setup; answer as
+                # a PLC does (_reply_integrity_id). The CreateObject that opens the session
+                # (sent before this connection has a session), the session setup write and a
+                # request without an id carry none: their replies keep the counter, as before.
+                replied = _reply_integrity_id(function_code, seq_num, request_data)
+                if replied is not None:
+                    integrity_id = replied
             response += encode_uint32_vlq(integrity_id)
             if function_code in _V2_FILLED_REPLIES and not self._is_session_setup_write(request_data):
                 # Over TLS a real S7-1500 ends its read and write replies with the
@@ -2102,16 +2141,22 @@ class S7CommPlusServer:
             self._accepted_session_key_renewals += 1
         return True
 
-    def _is_s7_1200_key(self) -> bool:
-        """Whether the configured public key fingerprint is an S7-1200 one (key family 01)."""
+    def _key_family(self) -> Optional[int]:
+        """The key family of the configured public key fingerprint, or None without a valid one."""
         if self._public_key_fingerprint is None:
-            return False
-        from .v1_session_key.keys import KeyFamily, parse_fingerprint
+            return None
+        from .v1_session_key.keys import parse_fingerprint
 
         try:
-            return parse_fingerprint(self._public_key_fingerprint)[0] == KeyFamily.S7_1200
+            return int(parse_fingerprint(self._public_key_fingerprint)[0])
         except ValueError:
-            return False
+            return None
+
+    def _is_s7_1200_key(self) -> bool:
+        """Whether the configured public key fingerprint is an S7-1200 one (key family 01)."""
+        from .v1_session_key.keys import KeyFamily
+
+        return self._key_family() == KeyFamily.S7_1200
 
     def _build_error_response(self, seq_num: int, session_id: int, function_code: int) -> bytes:
         """Build a generic error response for unsupported function codes."""
@@ -2152,6 +2197,161 @@ _ITEM_ERROR = 0x8104
 #: and wrote a CPU 1512SP F-1 PN FW V3.0.3). Other V2 replies are not changed: no TLS capture.
 _V2_FILLED_REPLIES = frozenset({FunctionCode.GET_MULTI_VARIABLES, FunctionCode.SET_MULTI_VARIABLES})
 _V2_REPLY_FILL = 4
+
+# -- Reply IntegrityId values --
+#
+# A real PLC answers a request that carries an IntegrityId with the request's id plus the
+# request's sequence number (mod 2**32). lean-s7commplus found this on about 1,500 captured
+# keyed replies (s7-testlab, 2026-11-28 to 2026-12-07: Lean, s7commplus and TIA Portal
+# sessions with a CPU 1211C FW V4.5.2 (key family 01), a CPU 1512SP F-1 PN FW V2.6.1 and
+# V1.8.4 and a CPU 1511-1 PN FW V2.9.9 (key family 00), and the CPU 1214C FW V4.2 fixture),
+# for GetMultiVariables, SetMultiVariables, SetVariable, GetVarSubStreamed, EXPLORE (refusals
+# included), the family-01 legitimation (SetVarSubStreamed), GetLink and DeleteObject; see
+# `replyIntegrityId` in lean-s7commplus LeanS7CommPlus/KeyedSession.lean and its
+# docs/plans/implementation.md, "Reply IntegrityId values". Over TLS only a read reply is
+# captured (CPU 1511-1 PN FW V2.9.9: read id 1 at sequence 4 answered with 5). The emulator
+# applies the same rule where no capture covers a reply: every other TLS reply, CreateObject
+# in a session (subscriptions) and the legitimation on key family 00. PLCSIM's key family
+# (03) keeps the emulator's counter (see `_keyed_response`).
+#
+# Requests put their id before a fill at the end: before the last four bytes, or five for
+# EXPLORE. Two requests the captures name as exceptions put something else there, and the
+# PLC answers what it reads in that place: the session activation (address 323) has its key
+# qualifier, the sequence number, before its three-byte fill, and is answered with twice
+# the sequence number; the S7-1200 challenge read (the V1 layout, three-byte fill) has its
+# request field 1 there, and is answered with one plus the sequence number. Reading the id
+# before the last four bytes gives both for the ids the captures cover (the challenge read
+# was captured only at read id 0); the activation is also named explicitly.
+
+
+def _integrity_id_before(request_data: bytes, end: int) -> Optional[int]:
+    """The IntegrityId whose VLQ ends at ``end``, read backwards, or None if none ends there.
+
+    A VLQ's last byte has its high bit clear and the bytes before it have it set; the
+    shortest form is taken. Every request the clients send has a byte with its high bit
+    clear just before the id (an ObjectQualifier's last byte, a request field, a fill or
+    the last attribute id); the legitimation write, whose id follows a BLOB, is read
+    forwards instead (:func:`_legitimation_integrity_id`).
+    """
+    if end <= 0 or end > len(request_data) or request_data[end - 1] & 0x80:
+        return None
+    start = end - 1
+    while start > 0 and end - start < 5 and request_data[start - 1] & 0x80:
+        start -= 1
+    while request_data[start] == 0x80 and start < end - 1:  # no empty leading group
+        start += 1
+    try:
+        value, consumed = decode_uint32_vlq(request_data, start)
+    except (ValueError, IndexError):
+        return None
+    return value if start + consumed == end else None
+
+
+def _object_qualifier_key_offset(request_data: bytes, offset: int) -> int:
+    """Where the KeyQualifier value of the ObjectQualifier at ``offset`` starts (see `encode_object_qualifier`)."""
+    if struct.unpack_from(">I", request_data, offset)[0] != Ids.OBJECT_QUALIFIER:
+        raise ValueError("not an ObjectQualifier")
+    offset += 4
+    for attribute, value_width in ((Ids.PARENT_RID, 4), (Ids.COMPOSITION_AID, None)):
+        found, consumed = decode_uint32_vlq(request_data, offset)
+        if found != attribute:
+            raise ValueError("unexpected ObjectQualifier member")
+        offset += consumed + 2  # the attribute id, then the PValue flags and type
+        if value_width is None:
+            offset += decode_uint32_vlq(request_data, offset)[1]
+        else:
+            offset += value_width
+    found, consumed = decode_uint32_vlq(request_data, offset)
+    if found != Ids.KEY_QUALIFIER:
+        raise ValueError("unexpected ObjectQualifier member")
+    return offset + consumed + 2
+
+
+def _legitimation_integrity_id(request_data: bytes) -> Optional[int]:
+    """The IntegrityId of the legitimation write (SetVarSubStreamed of a BLOB to address 1846).
+
+    Its layout (`_build_v1_legitimation_payload`, lean-s7commplus `legitimatePayload`): the
+    object id, ``20 04 01``, the address, an ObjectQualifier, the BLOB, the id and four fill
+    bytes. The BLOB's last byte may have its high bit set, so the id is read forwards from
+    the BLOB's end. Both clients send a fixed-width key qualifier; a VLQ one is accepted too.
+    """
+    try:
+        _, consumed = decode_uint32_vlq(request_data, 7)
+        key = _object_qualifier_key_offset(request_data, 7 + consumed)
+        candidates = [key + 4, key + decode_uint32_vlq(request_data, key)[1] + 1]
+        for offset in candidates:
+            if request_data[offset : offset + 3] == bytes([0x00, DataType.BLOB, 0x00]):
+                length, consumed = decode_uint32_vlq(request_data, offset + 3)
+                start = offset + 3 + consumed + length
+                value, consumed = decode_uint32_vlq(request_data, start)
+                return value if start + consumed + 4 == len(request_data) else None
+    except (ValueError, IndexError, struct.error):
+        return None
+    return None
+
+
+#: PLCSIM's key family (`KeyFamily.PLCSIM`), whose reply ids the emulator does not change.
+_PLCSIM_KEY_FAMILY = 0x03
+
+#: The address the session activation writes (`_build_session_activate_payload`).
+_SESSION_ACTIVATION_ADDRESS = 323
+
+#: The payload offset of a CreateObject's IntegrityId: after the request set (object id,
+#: UDInt 0, four zero bytes), where `build_subscription_request` puts it.
+_CREATE_OBJECT_INTEGRITY_OFFSET = 11
+
+
+def _is_session_activation(request_data: bytes) -> bool:
+    """Whether a SetVariable payload is the session activation (USINT 5 to address 323)."""
+    try:
+        _, consumed = decode_uint32_vlq(request_data, 4)
+        address, _ = decode_uint32_vlq(request_data, 4 + consumed)
+    except (ValueError, IndexError):
+        return False
+    return address == _SESSION_ACTIVATION_ADDRESS
+
+
+def _request_integrity_id(function_code: int, request_data: bytes) -> Optional[int]:
+    """The IntegrityId a request carries, or None for a request without one (or too short to hold one)."""
+    if function_code == FunctionCode.SET_VAR_SUBSTREAMED:
+        return _legitimation_integrity_id(request_data)
+    if function_code == FunctionCode.CREATE_OBJECT:
+        if len(request_data) <= _CREATE_OBJECT_INTEGRITY_OFFSET:
+            return None
+        try:
+            return decode_uint32_vlq(request_data, _CREATE_OBJECT_INTEGRITY_OFFSET)[0]
+        except (ValueError, IndexError):
+            return None
+    fill = 5 if function_code == FunctionCode.EXPLORE else 4
+    return _integrity_id_before(request_data, len(request_data) - fill)
+
+
+def _keyed_reply_integrity_id(frame: bytes) -> Optional[int]:
+    """`_reply_integrity_id` for a whole request frame (its V3 envelope already removed)."""
+    try:
+        _, data_length, consumed = decode_header(frame)
+    except ValueError:
+        return None
+    payload = frame[consumed : consumed + data_length]
+    if len(payload) < 14:
+        return None
+    function_code = struct.unpack_from(">H", payload, 3)[0]
+    sequence_number = struct.unpack_from(">H", payload, 7)[0]
+    return _reply_integrity_id(function_code, sequence_number, payload[14:])
+
+
+def _reply_integrity_id(function_code: int, sequence_number: int, request_data: bytes) -> Optional[int]:
+    """The IntegrityId a real PLC puts in its reply to a request, or None if the request carries none.
+
+    ``request_data`` is the request payload after its 14-byte header, IntegrityId included.
+    The rule and its two exceptions are described above.
+    """
+    if function_code == FunctionCode.SET_VARIABLE and _is_session_activation(request_data):
+        return (2 * sequence_number) & 0xFFFFFFFF
+    request_id = _request_integrity_id(function_code, request_data)
+    if request_id is None:
+        return None
+    return (request_id + sequence_number) & 0xFFFFFFFF
 
 
 # Attribute 8201: a Timestamp an S7-1500 sends with a block about 0.1 s after its last load. Meaning unknown.

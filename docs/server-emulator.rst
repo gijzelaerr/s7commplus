@@ -81,6 +81,18 @@ Pass ``use_tls=True`` plus a PEM certificate and key to ``Server.start``. A
 client connecting to that server must enable TLS and trust the test CA. Keep
 test keys separate from credentials used by real controllers.
 
+Reply IntegrityIds
+------------------
+
+In a V2 (TLS) session and in a SessionKey session the emulator answers a request
+that carries an IntegrityId as a real PLC does: with the request's id plus the
+request's sequence number, modulo 2\ :sup:`32`. The session activation is answered
+with twice its sequence number and the S7-1200 challenge read with one plus it,
+as captured on real controllers. Where the id goes in the reply does not change.
+A request without an IntegrityId (the session setup write, the DeleteObject that
+closes a session) and every reply in a SessionKey session with a PLCSIM key
+(family 03) still carry the emulator's own per-function counter.
+
 Password protection over TLS
 ----------------------------
 
