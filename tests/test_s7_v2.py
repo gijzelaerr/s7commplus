@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from s7commplus.async_client import S7CommPlusAsyncClient
-from s7commplus.client import S7CommPlusClient
+from s7commplus.client import S7CommPlusClient, _build_read_payload, _build_write_payload
 from s7commplus.codec import encode_header, encode_object_qualifier
 from s7commplus.connection import (
     S7CommPlusConnection,
@@ -1262,10 +1262,8 @@ class TestServerResponseIntegrityId:
     @pytest.mark.parametrize(
         ("function_code", "expected_integrity_id"),
         [
-            (FunctionCode.GET_MULTI_VARIABLES, 128),
             (FunctionCode.EXPLORE, 128),
             (FunctionCode.GET_VAR_SUBSTREAMED, 128),
-            (FunctionCode.SET_MULTI_VARIABLES, 16384),
             (FunctionCode.SET_VAR_SUBSTREAMED, 16384),
             (FunctionCode.DELETE_OBJECT, 16384),
         ],
@@ -1284,6 +1282,68 @@ class TestServerResponseIntegrityId:
         assert advanced_response == initial_response[:-1] + encode_uint32_vlq(expected_integrity_id)
         assert not initial_rst
         assert not advanced_rst
+
+    @pytest.mark.parametrize(
+        ("function_code", "expected_integrity_id"),
+        [
+            (FunctionCode.GET_MULTI_VARIABLES, 128),
+            (FunctionCode.SET_MULTI_VARIABLES, 16384),
+        ],
+    )
+    def test_v2_read_and_write_responses_end_with_four_zero_bytes(self, function_code: int, expected_integrity_id: int) -> None:
+        """A real S7-1500 over TLS ends read and write replies with the IntegrityId, then four zero bytes."""
+        server = S7CommPlusServer(protocol_version=ProtocolVersion.V2)
+        request = self._request(function_code)
+
+        initial_response, _ = server._process_request(request, 0x12345678)
+        advanced_response, rst = server._process_request(request, 0x12345678, integrity_id_read=128, integrity_id_write=16384)
+
+        assert initial_response is not None
+        assert advanced_response is not None
+        assert initial_response[-5:] == b"\x00" + bytes(4)
+        assert advanced_response == initial_response[:-5] + encode_uint32_vlq(expected_integrity_id) + bytes(4)
+        assert not rst
+
+    @staticmethod
+    def _request_with(function_code: int, body: bytes) -> bytes:
+        request = struct.pack(">BHHHHIB", Opcode.REQUEST, 0, function_code, 0, 1, 0x12345678, 0x34) + body
+        return encode_header(ProtocolVersion.V2, len(request)) + request
+
+    def test_v2_db_read_and_write_responses_match_a_tls_capture(self) -> None:
+        """The tails a CPU 1511-1 PN FW V2.9.9 sent over TLS: `00 00 05 00000000` and `00 00 06 00000000`."""
+        server = S7CommPlusServer(protocol_version=ProtocolVersion.V2)
+        server.register_raw_db(1, bytearray(range(16)))
+
+        read, _ = server._process_request(
+            self._request_with(FunctionCode.GET_MULTI_VARIABLES, _build_read_payload([(1, 2, 4)])),
+            0x12345678,
+            integrity_id_read=5,
+        )
+        assert read is not None
+        # ReturnValue, item 1, a BLOB of four bytes, the end of the values and of the errors, the id, the fill.
+        assert read[10:] == bytes.fromhex("0001001400040203040500000500000000")
+
+        write, _ = server._process_request(
+            self._request_with(FunctionCode.SET_MULTI_VARIABLES, _build_write_payload([(1, 2, b"\xaa\xbb", DataType.BLOB)])),
+            0x12345678,
+            integrity_id_write=6,
+        )
+        assert write is not None
+        assert write[10:] == bytes.fromhex("00000600000000")
+        db = server.get_db(1)
+        assert db is not None
+        assert db.read(2, 2) == b"\xaa\xbb"
+
+    def test_v2_session_setup_response_has_no_fill(self) -> None:
+        """The session setup write is a SetMultiVariables too; its reply keeps the bare IntegrityId."""
+        server = S7CommPlusServer(protocol_version=ProtocolVersion.V2)
+        body = struct.pack(">I", 0x12345678) + b"\x01\x01" + encode_uint32_vlq(ObjectId.SERVER_SESSION_VERSION)
+        assert server._is_session_setup_write(body)
+        response, _ = server._process_request(
+            self._request_with(FunctionCode.SET_MULTI_VARIABLES, body), 0x12345678, integrity_id_write=1
+        )
+        assert response is not None
+        assert response[10:] == bytes.fromhex("000001")
 
     def test_v1_response_keeps_legacy_integrity_field(self) -> None:
         server = S7CommPlusServer(protocol_version=ProtocolVersion.V1)
