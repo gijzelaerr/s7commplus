@@ -54,30 +54,31 @@ port, for example python-snap7's classic S7 server:
 
 .. code-block:: python
 
-   import ctypes
-
    import snap7
    from snap7.type import SrvArea
 
    from s7commplus import Server
    from s7commplus.server import forward_to
 
+   db1 = bytearray(16)  # one buffer for both servers
+
    classic = snap7.server.Server()
-   db1 = (ctypes.c_uint8 * 16)()
    classic.register_area(SrvArea.DB, 1, db1)
    classic.start(tcp_port=11102)
 
    server = Server(classic_handler=forward_to("127.0.0.1", 11102))
-   server.register_raw_db(1, bytearray(16))
+   server.register_raw_db(1, db1)
    server.start(host="127.0.0.1", port=11020)
 
    # snap7.client.Client().connect("127.0.0.1", 0, 1, 11020) now reaches the
    # classic server, and s7commplus.Client().connect("127.0.0.1", port=11020)
    # this emulator.
 
-The two servers keep separate memory: a classic write to DB1 does not change
-the S7CommPlus emulator's DB1. Without ``classic_handler`` the emulator serves
-every connection as S7CommPlus.
+Both servers are given the same ``bytearray``, so they share DB1 as one real PLC
+would: a classic write is what an S7CommPlus read returns, and the other way
+round. Pass the ``bytearray`` itself to ``register_area``: a ctypes array is
+copied, and the two servers would then each have their own DB1. Without
+``classic_handler`` the emulator serves every connection as S7CommPlus.
 
 Addresses the emulator serves
 -----------------------------
