@@ -106,7 +106,7 @@ class _SessionLegitimation:
 
     level: int
     challenge: Optional[bytes] = None
-    #: The TLS OMS exporter secret, rolled after an accepted new-style answer as the client rolls it.
+    #: The TLS OMS exporter secret, rolled with every new-style answer.
     oms_secret: Optional[bytes] = None
 
 
@@ -1963,8 +1963,14 @@ class S7CommPlusServer:
         else:
             refused = _NEW_LEGITIMATION_REFUSED
             header = bytes([0x00, DataType.BLOB, 0x00])
-            if state.oms_secret is not None and challenge is not None:
-                expected = build_new_response(self._password, challenge, state.oms_secret, self._username)
+            oms_secret = state.oms_secret
+            if oms_secret is not None:
+                # The key rolls with every new-style attempt, right or wrong, as the
+                # reference driver rolls it (thomas-v2/S7CommPlusDriver,
+                # Legitimation/Legitimation.cs, "Roll key" before each answer).
+                state.oms_secret = derive_legitimation_key(oms_secret)
+                if challenge is not None:
+                    expected = build_new_response(self._password, challenge, oms_secret, self._username)
         try:
             if request_data[offset : offset + len(header)] != header:
                 raise ValueError("unexpected PValue header")
@@ -1981,10 +1987,6 @@ class S7CommPlusServer:
             return refused
         logger.info("SetVariable: legitimated, protection level %d -> %d", state.level, self._legitimated_level)
         state.level = self._legitimated_level
-        if address == LegitimationId.LEGITIMATE and state.oms_secret is not None:
-            # The key rolls after an accepted new-style answer, where the client rolls
-            # it (_legitimation_sent). No PLC capture shows what happens after a refusal.
-            state.oms_secret = derive_legitimation_key(state.oms_secret)
         return 0
 
     def _get_var_substreamed_reply(self, seq_num: int, value: bytes) -> bytes:

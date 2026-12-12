@@ -18,7 +18,7 @@ from s7commplus.async_client import S7CommPlusAsyncClient
 from s7commplus.client import S7CommPlusClient
 from s7commplus.codec import encode_typed_value
 from s7commplus.error import S7AuthenticationError, S7ConnectionError
-from s7commplus.legitimation import build_legacy_response, extract_session_version_string
+from s7commplus.legitimation import build_legacy_response, derive_legitimation_key, extract_session_version_string
 from s7commplus.protocol import AccessLevel, DataType, LegitimationId, ProtocolVersion
 from s7commplus.server import S7CommPlusServer
 from s7commplus.vlq import encode_uint32_vlq
@@ -161,19 +161,18 @@ class TestNew:
             client.authenticate("sécret", username)
             assert client.protection_level == AccessLevel.NONE
 
-    def test_wrong_password_then_right_one(self, certificate: tuple[str, str]) -> None:
-        """Neither side rolls the OMS key after a refused answer, so the second one still matches.
+    def test_wrong_password(self, certificate: tuple[str, str]) -> None:
+        """Refused with the security subsystem's ACCESS_DENIED; the level stays.
 
-        The client rolls it only after an accepted answer (``_legitimation_sent``); no
-        PLC capture shows a refusal followed by a retry on the same session.
+        No retry on the same session: the emulator rolls the OMS key with every
+        attempt, as the reference driver does, while the client rolls it only after
+        an accepted answer, so a retry after a refusal would not match.
         """
         options = dict(device_string=NEW_DEVICE, protection_level=AccessLevel.HMI_ACCESS, password="secret", username="admin")
         with emulator(certificate, **options) as server, connected(server, certificate) as client:
             with pytest.raises(S7AuthenticationError, match="0x80008318FFFFFF9C"):
                 client.authenticate("wrong", "admin")
             assert client.protection_level == AccessLevel.HMI_ACCESS
-            client.authenticate("secret", "admin")
-            assert client.protection_level == AccessLevel.NONE
 
     def test_wrong_user_is_refused(self, certificate: tuple[str, str]) -> None:
         options = dict(device_string=NEW_DEVICE, protection_level=AccessLevel.HMI_ACCESS, password="secret", username="admin")
@@ -186,16 +185,18 @@ class TestNew:
     async def test_async_client(self, certificate: tuple[str, str]) -> None:
         options = dict(device_string=NEW_DEVICE, protection_level=AccessLevel.HMI_ACCESS, password="secret")
         with emulator(certificate, **options) as server:
-            client = S7CommPlusAsyncClient()
-            await client.connect("127.0.0.1", port=server.port, use_tls=True, tls_ca=certificate[0])
-            try:
-                with pytest.raises(S7AuthenticationError):
-                    await client.authenticate("wrong")
-                assert client.protection_level == AccessLevel.HMI_ACCESS
-                await client.authenticate("secret")
-                assert client.protection_level == AccessLevel.NONE
-            finally:
-                await client.disconnect()
+            for password, level in (("wrong", AccessLevel.HMI_ACCESS), ("secret", AccessLevel.NONE)):
+                client = S7CommPlusAsyncClient()
+                await client.connect("127.0.0.1", port=server.port, use_tls=True, tls_ca=certificate[0])
+                try:
+                    if password == "wrong":
+                        with pytest.raises(S7AuthenticationError):
+                            await client.authenticate(password)
+                    else:
+                        await client.authenticate(password)
+                    assert client.protection_level == level
+                finally:
+                    await client.disconnect()
 
 
 @pytest.mark.asyncio
@@ -260,6 +261,14 @@ class TestAnswerCheck:
         server._legitimation[self.SESSION].level = AccessLevel.HMI_ACCESS
         # The challenge answered once; replaying the answer is refused.
         assert server._check_legitimation(self.SESSION, LegitimationId.SERVER_SESSION_RESPONSE, answer, 0) != 0
+
+    def test_new_key_rolls_with_every_attempt(self) -> None:
+        server = self._server()
+        state = server._legitimation[self.SESSION]
+        state.oms_secret = bytes(32)
+        wrong = bytes([0x00, DataType.BLOB, 0x00, 16]) + bytes(16)
+        assert server._check_legitimation(self.SESSION, LegitimationId.LEGITIMATE, wrong, 0) == 0x80008318FFFFFF9C
+        assert state.oms_secret == derive_legitimation_key(bytes(32))
 
     def test_new_answer_without_an_oms_secret_is_refused(self) -> None:
         server = self._server()
