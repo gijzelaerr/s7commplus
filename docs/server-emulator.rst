@@ -38,6 +38,47 @@ Use an unprivileged, test-specific port and always stop the server in cleanup.
 The test suite contains examples covering TLS, protocol versions, session
 authentication, subscriptions, and concurrent clients.
 
+Classic S7 on the same port
+---------------------------
+
+A real S7-1200/1500 answers classic S7 (PUT/GET) and S7CommPlus on the same
+port, 102. The emulator can do the same: pass ``classic_handler`` and every
+connection whose COTP Connection Request asks for a two-byte (rack/slot) called
+TSAP goes to that handler instead. S7CommPlus clients ask for
+``SIMATIC-ROOT-HMI``, ``-ES`` or ``-PG`` and are served as before.
+
+The handler gets the client socket before anything has been read from it, so
+another server sees the connection from its first byte.
+``s7commplus.server.forward_to`` relays such connections to a server on another
+port, for example python-snap7's classic S7 server:
+
+.. code-block:: python
+
+   import ctypes
+
+   import snap7
+   from snap7.type import SrvArea
+
+   from s7commplus import Server
+   from s7commplus.server import forward_to
+
+   classic = snap7.server.Server()
+   db1 = (ctypes.c_uint8 * 16)()
+   classic.register_area(SrvArea.DB, 1, db1)
+   classic.start(tcp_port=11102)
+
+   server = Server(classic_handler=forward_to("127.0.0.1", 11102))
+   server.register_raw_db(1, bytearray(16))
+   server.start(host="127.0.0.1", port=11020)
+
+   # snap7.client.Client().connect("127.0.0.1", 0, 1, 11020) now reaches the
+   # classic server, and s7commplus.Client().connect("127.0.0.1", port=11020)
+   # this emulator.
+
+The two servers keep separate memory: a classic write to DB1 does not change
+the S7CommPlus emulator's DB1. Without ``classic_handler`` the emulator serves
+every connection as S7CommPlus.
+
 Addresses the emulator serves
 -----------------------------
 
