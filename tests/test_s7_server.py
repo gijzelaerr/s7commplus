@@ -1099,13 +1099,17 @@ class TestSessionKeyIntegration:
             assert client._connection is not None
             ids = []
             for _ in range(2):
+                request_id = client._connection._integrity_id_write
+                sequence = client._connection._sequence_number
                 client.db_write(1, 0, struct.pack(">f", 42.0))
                 reply = client._connection._last_raw_response_payload
                 assert reply[:2] == b"\x00\x00"  # ReturnValue 0, no item errors
                 integrity_id, used = decode_uint32_vlq(reply, 2)
                 assert reply[2 + used :] == bytes(4)
+                # A PLC's reply id: the request's id plus its sequence number.
+                assert integrity_id == request_id + sequence
                 ids.append(integrity_id)
-            assert ids[1] == ids[0] + 1
+            assert ids[1] == ids[0] + 2
             assert client.db_read(1, 0, 4) == struct.pack(">f", 42.0)
         finally:
             client.disconnect()
