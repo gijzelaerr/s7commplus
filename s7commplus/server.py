@@ -33,6 +33,7 @@ import socket
 import ssl
 import struct
 import threading
+import time
 from collections.abc import Mapping, Sequence
 from enum import IntEnum
 from typing import Any, Callable, Optional
@@ -324,6 +325,47 @@ class DataBlock:
         return True
 
 
+#: Takes over a connection the emulator does not serve itself: the client socket,
+#: with nothing read from it yet, and the client address. See ``classic_handler``.
+ConnectionHandler = Callable[[socket.socket, tuple[str, int]], None]
+
+
+def forward_to(host: str, port: int) -> ConnectionHandler:
+    """A ``classic_handler`` that relays each connection to ``host:port``.
+
+    Use it to put another server, such as a classic S7 server listening on a
+    local port, behind the same port as the S7CommPlus emulator. The relay
+    copies bytes both ways until either side closes, so the other server sees
+    the connection from its first byte.
+    """
+
+    def relay(client: socket.socket, address: tuple[str, int]) -> None:
+        with socket.create_connection((host, port)) as upstream:
+            client.settimeout(None)
+            upstream.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            back = threading.Thread(target=_pump, args=(upstream, client), daemon=True, name=f"s7commplus-relay-{address}")
+            back.start()
+            _pump(client, upstream)
+            back.join()
+
+    return relay
+
+
+def _pump(source: socket.socket, sink: socket.socket) -> None:
+    """Copy bytes from source to sink until source closes, then shut down both directions."""
+    try:
+        while chunk := source.recv(65536):
+            sink.sendall(chunk)
+    except OSError:
+        pass
+    finally:
+        for sock in (sink, source):
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+
 class S7CommPlusServer:
     """S7CommPlus PLC emulator for testing.
 
@@ -349,7 +391,22 @@ class S7CommPlusServer:
         v1_integrity_id_after_body: bool = True,
         max_response_pdu: Optional[int] = None,
         max_request_bytes: Optional[int] = None,
+        classic_handler: Optional[ConnectionHandler] = None,
     ) -> None:
+        """Create the emulator.
+
+        Args:
+            classic_handler: Takes over each connection whose COTP Connection Request
+                asks for a two-byte (classic rack/slot) called TSAP, as a real
+                S7-1200/1500 answers classic S7 and S7CommPlus on the same port. It
+                is called on the connection's own thread with the client socket,
+                from which nothing has been read yet, and the client address. The
+                socket comes with the emulator's 5 second receive timeout set; it is
+                closed when the handler returns, and shut down by :meth:`stop`. :func:`forward_to` relays such
+                connections to another server. Without a handler the emulator
+                serves every connection as S7CommPlus, as before.
+        """
+        self._classic_handler = classic_handler
         self._data_blocks: dict[int, DataBlock] = {}
         self._program_objects: dict[int, tuple[int, Optional[str]]] = {}
         self._type_info_reply: Optional[bytes] = None  # set by register_symbolic_db()
@@ -376,6 +433,8 @@ class S7CommPlusServer:
         self._running = False
         self._lock = threading.Lock()
         self._event_callback: Optional[Callable[..., None]] = None
+        #: Sockets the classic handler holds; stop() shuts them down.
+        self._handed_off: set[socket.socket] = set()
 
         # TLS configuration (V2)
         self._ssl_context: Optional[ssl.SSLContext] = None
@@ -669,6 +728,14 @@ class S7CommPlusServer:
             self._server_thread.join(timeout=5.0)
             self._server_thread = None
 
+        with self._lock:
+            handed_off = list(self._handed_off)
+        for sock in handed_off:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
         for t in self._client_threads:
             t.join(timeout=2.0)
         self._client_threads.clear()
@@ -702,6 +769,19 @@ class S7CommPlusServer:
         """Handle a single client connection."""
         try:
             client_sock.settimeout(self._client_timeout)
+
+            if self._classic_handler is not None:
+                called_tsap = self._peek_called_tsap(client_sock)
+                if called_tsap is not None and len(called_tsap) == 2:
+                    logger.info(f"Handing classic S7 client {address} (TSAP {called_tsap.hex()}) to the classic handler")
+                    with self._lock:
+                        self._handed_off.add(client_sock)
+                    try:
+                        self._classic_handler(client_sock, address)
+                    finally:
+                        with self._lock:
+                            self._handed_off.discard(client_sock)
+                    return
 
             # Step 1: COTP handshake
             if not self._handle_cotp_connect(client_sock):
@@ -950,6 +1030,45 @@ class S7CommPlusServer:
         if out:
             self._send_cotp_dt_raw(sock, out)
         return ssl_obj, in_bio, out_bio
+
+    def _peek_called_tsap(self, sock: socket.socket) -> Optional[bytes]:
+        """The called TSAP of the COTP Connection Request waiting on ``sock``, without reading it.
+
+        Returns None when the first frame is not a Connection Request with a called
+        TSAP, or does not arrive in time; the normal handshake then deals with it.
+        """
+        deadline = time.monotonic() + self._client_timeout
+        need = 4
+        while True:
+            data = sock.recv(need, socket.MSG_PEEK)
+            if not data:
+                return None
+            if len(data) < need:
+                # MSG_PEEK returns what has arrived so far without waiting for the rest.
+                if time.monotonic() >= deadline:
+                    return None
+                time.sleep(0.005)
+                continue
+            if need > 4:
+                break
+            version, _, length = struct.unpack(">BBH", data)
+            if version != 3 or length < 4 + 7:
+                return None
+            need = length
+        payload = data[4:]
+        if payload[1] != 0xE0:  # COTP CR
+            return None
+        end = min(1 + payload[0], len(payload))
+        offset = 7  # length indicator, PDU type, destination and source references, class
+        while offset + 2 <= end:
+            code, size = payload[offset], payload[offset + 1]
+            value = payload[offset + 2 : offset + 2 + size]
+            if len(value) != size:
+                return None
+            if code == 0xC2:  # called TSAP
+                return bytes(value)
+            offset += 2 + size
+        return None
 
     def _handle_cotp_connect(self, sock: socket.socket) -> bool:
         """Handle COTP Connection Request / Confirm."""
