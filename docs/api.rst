@@ -108,6 +108,8 @@ Server emulator
 .. autoclass:: s7commplus.CPUState
    :members:
 
+.. autofunction:: s7commplus.server.forward_to
+
 Protocol enums
 --------------
 

@@ -135,3 +135,27 @@ def test_forward_to_relays_both_ways() -> None:
         assert received == [CLASSIC_CR]
     finally:
         upstream.close()
+
+
+def test_stop_closes_a_relayed_connection() -> None:
+    upstream = socket.create_server(("127.0.0.1", 0))
+    held: list[socket.socket] = []
+
+    def hold_open() -> None:
+        conn, _ = upstream.accept()
+        held.append(conn)  # never answers and never closes
+
+    thread = threading.Thread(target=hold_open, daemon=True)
+    thread.start()
+    try:
+        srv = S7CommPlusServer(classic_handler=forward_to("127.0.0.1", upstream.getsockname()[1]))
+        srv.start(host="127.0.0.1", port=0)
+        with socket.create_connection(("127.0.0.1", srv.port), timeout=5) as sock:
+            sock.sendall(CLASSIC_CR)
+            thread.join(5)
+            srv.stop()
+            assert sock.recv(1) == b""
+    finally:
+        for conn in held:
+            conn.close()
+        upstream.close()

@@ -400,8 +400,9 @@ class S7CommPlusServer:
                 asks for a two-byte (classic rack/slot) called TSAP, as a real
                 S7-1200/1500 answers classic S7 and S7CommPlus on the same port. It
                 is called on the connection's own thread with the client socket,
-                from which nothing has been read yet, and the client address; the
-                socket is closed when it returns. :func:`forward_to` relays such
+                from which nothing has been read yet, and the client address. The
+                socket comes with the emulator's 5 second receive timeout set; it is
+                closed when the handler returns, and shut down by :meth:`stop`. :func:`forward_to` relays such
                 connections to another server. Without a handler the emulator
                 serves every connection as S7CommPlus, as before.
         """
@@ -432,6 +433,8 @@ class S7CommPlusServer:
         self._running = False
         self._lock = threading.Lock()
         self._event_callback: Optional[Callable[..., None]] = None
+        #: Sockets the classic handler holds; stop() shuts them down.
+        self._handed_off: set[socket.socket] = set()
 
         # TLS configuration (V2)
         self._ssl_context: Optional[ssl.SSLContext] = None
@@ -725,6 +728,14 @@ class S7CommPlusServer:
             self._server_thread.join(timeout=5.0)
             self._server_thread = None
 
+        with self._lock:
+            handed_off = list(self._handed_off)
+        for sock in handed_off:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
         for t in self._client_threads:
             t.join(timeout=2.0)
         self._client_threads.clear()
@@ -763,7 +774,13 @@ class S7CommPlusServer:
                 called_tsap = self._peek_called_tsap(client_sock)
                 if called_tsap is not None and len(called_tsap) == 2:
                     logger.info(f"Handing classic S7 client {address} (TSAP {called_tsap.hex()}) to the classic handler")
-                    self._classic_handler(client_sock, address)
+                    with self._lock:
+                        self._handed_off.add(client_sock)
+                    try:
+                        self._classic_handler(client_sock, address)
+                    finally:
+                        with self._lock:
+                            self._handed_off.discard(client_sock)
                     return
 
             # Step 1: COTP handshake
