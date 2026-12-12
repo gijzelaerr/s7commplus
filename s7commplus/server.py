@@ -905,8 +905,11 @@ class S7CommPlusServer:
                             elif v1_after_body and func_code == FunctionCode.SET_MULTI_VARIABLES and self._is_s7_1200_key():
                                 # A CPU 1214C FW V4.2 (key family 01) starts its SetMultiVariables
                                 # reply with the return value and sends the IntegrityId after the
-                                # body, in place of the legacy zero id (#136).
-                                response = response[:-1] + encode_uint32_vlq(response_integrity_id)
+                                # body, in place of the legacy zero id, then four zero bytes:
+                                # `00 00 06 00000000` for a write that landed (#136). A CPU 1211C
+                                # FW V4.5.2 ends its write replies the same way (2026-12-06,
+                                # lean-s7commplus docs/plans/implementation.md).
+                                response = response[:-1] + encode_uint32_vlq(response_integrity_id) + bytes(4)
                             elif v1_after_body and func_code == FunctionCode.SET_VARIABLE and self._is_s7_1200_key():
                                 # A CPU 1211C FW V4.5.2 (key family 01) sends the return value, the
                                 # IntegrityId and a four-byte fill.

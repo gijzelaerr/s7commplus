@@ -45,7 +45,7 @@ from s7commplus.server import (
     _server_parse_read_request,
     _server_parse_write_request,
 )
-from s7commplus.vlq import decode_uint64_vlq, encode_uint32_vlq
+from s7commplus.vlq import decode_uint32_vlq, decode_uint64_vlq, encode_uint32_vlq
 
 # Every emulator starts on port 0, so the OS picks a free port at bind time and
 # parallel test runs never share one; tests connect to the fixture's .port.
@@ -1087,6 +1087,42 @@ class TestSessionKeyIntegration:
         assert client._connection._session_key == TEST_SESSION_KEY
         assert session_key_server._accepted_session_key_setups == 1
         client.disconnect()
+
+    def test_write_reply_ends_like_an_s7_1200s(self, session_key_server: S7CommPlusServer) -> None:
+        """An S7-1200's write reply: return value, item errors, IntegrityId, four zero bytes.
+
+        A CPU 1214C FW V4.2 answered a write that landed with ``00 00 06 00000000`` (#136).
+        """
+        client = S7CommPlusClient()
+        client.connect("127.0.0.1", port=session_key_server.port)
+        try:
+            assert client._connection is not None
+            ids = []
+            for _ in range(2):
+                client.db_write(1, 0, struct.pack(">f", 42.0))
+                reply = client._connection._last_raw_response_payload
+                assert reply[:2] == b"\x00\x00"  # ReturnValue 0, no item errors
+                integrity_id, used = decode_uint32_vlq(reply, 2)
+                assert reply[2 + used :] == bytes(4)
+                ids.append(integrity_id)
+            assert ids[1] == ids[0] + 1
+            assert client.db_read(1, 0, 4) == struct.pack(">f", 42.0)
+        finally:
+            client.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_async_write_reply_ends_like_an_s7_1200s(self, session_key_server: S7CommPlusServer) -> None:
+        client = S7CommPlusAsyncClient()
+        await client.connect("127.0.0.1", port=session_key_server.port)
+        try:
+            await client.db_write(1, 0, struct.pack(">f", 7.0))
+            reply = client._connection._last_raw_response_payload
+            assert reply[:2] == b"\x00\x00"
+            _, used = decode_uint32_vlq(reply, 2)
+            assert reply[2 + used :] == bytes(4)
+            assert await client.db_read(1, 0, 4) == struct.pack(">f", 7.0)
+        finally:
+            await client.disconnect()
 
     def test_unknown_fingerprint_cannot_bypass_session_key_setup(self) -> None:
         srv = S7CommPlusServer(
