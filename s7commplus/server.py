@@ -28,12 +28,14 @@ Usage::
 import hashlib
 import hmac
 import logging
+import os
 import select
 import socket
 import ssl
 import struct
 import threading
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from enum import IntEnum
 from typing import Any, Callable, Optional
 
@@ -47,11 +49,14 @@ from .codec import (
     encode_pvalue_sparse_blobs,
     encode_pvalue_sparse_wstrings,
     encode_typed_value,
+    parse_create_object_session_id,
     skip_typed_value,
 )
-from .connection import _S7_CIPHERS, _set_s7_groups
+from ._tls import _S7_CIPHERS, _derive_oms_secret, _set_s7_groups, _tls_key_log
+from .legitimation import build_legacy_response, build_new_response, derive_legitimation_key
 from .protocol import (
     OPERATING_STATE_RUN_OBSERVED,
+    AccessLevel,
     OPERATING_STATE_STOP_OBSERVED,
     READ_FUNCTION_CODES,
     DataType,
@@ -82,6 +87,27 @@ logger = logging.getLogger(__name__)
 # The ReturnValue a CPU 1211C FW V4.5.2 sent for a GetVarSubStreamed it refused
 # before a login: SERVICE_ACCESS_DENIED (-100), generic ACCESS_DENIED (3).
 _ACCESS_DENIED_RETURN_VALUE = 0xAFF483000269FF9C
+
+# How a real PLC refuses a wrong legitimation answer over TLS. Legacy exchange: a CPU
+# 1512SP F-1 PN FW V4.1.6 configured as V3.0 answered a wrong password with
+# SERVICE_SESSION_DELEGITIMATED (22), generic SESSION_DELEGITIMATED (25), on 2026-12-06
+# (lean-s7commplus docs/COMPLETENESS.md, H2). The 16 bits after 0x99 differed between
+# PLCs (0x06A5 on a CPU 1512C-1 PN, #34), so only the codes are fixed.
+_LEGACY_LEGITIMATION_REFUSED = 0x2605990007CD0016
+# New exchange: the security subsystem's ACCESS_DENIED, with which a CPU 1211C FW V4.7
+# refuses a wrong access-level password and a CPU 1512SP F-1 PN FW V4.1 a wrong UMAC
+# password (see _check_legitimation_response in _handshake.py).
+_NEW_LEGITIMATION_REFUSED = 0x80008318FFFFFF9C
+
+
+@dataclass
+class _SessionLegitimation:
+    """One session's protection level and legitimation state."""
+
+    level: int
+    challenge: Optional[bytes] = None
+    #: The TLS OMS exporter secret, rolled with every new-style answer.
+    oms_secret: Optional[bytes] = None
 
 
 def _ascii(text: str, width: int) -> bytes:
@@ -349,6 +375,11 @@ class S7CommPlusServer:
         v1_integrity_id_after_body: bool = True,
         max_response_pdu: Optional[int] = None,
         max_request_bytes: Optional[int] = None,
+        device_string: Optional[str] = None,
+        protection_level: Optional[int] = None,
+        password: Optional[str] = None,
+        username: str = "",
+        legitimated_level: int = AccessLevel.NONE,
     ) -> None:
         self._data_blocks: dict[int, DataBlock] = {}
         self._program_objects: dict[int, tuple[int, Optional[str]]] = {}
@@ -379,6 +410,7 @@ class S7CommPlusServer:
 
         # TLS configuration (V2)
         self._ssl_context: Optional[ssl.SSLContext] = None
+        self._tls_files: tuple[str, str, Optional[str]] = ("", "", None)
         self._use_tls: bool = False
 
         # SessionKey handshake emulation — when both are set, the server
@@ -429,6 +461,33 @@ class S7CommPlusServer:
         if max_request_bytes is not None and max_request_bytes <= 0:
             raise ValueError("max_request_bytes must be positive")
         self._max_request_bytes = max_request_bytes
+
+        # Password protection as a real PLC reports and checks it over TLS (V2/V3);
+        # see docs/server-emulator.rst. All of it is opt-in: without these arguments the
+        # emulator answers as before.
+        #
+        # ``device_string`` is the PAOM string (``1;6ES7 512-1DK01-0AB0 ;V2.9``) a
+        # real PLC sends in its ServerSessionVersion Struct, element 319. The client
+        # reads the order number and firmware from it, and picks the legacy or the
+        # new legitimation exchange by the firmware. Without it the
+        # ServerSessionVersion stays a bare UDInt, which carries no device string.
+        self._device_string = device_string
+        # ``protection_level`` is what a read of the session's effective protection
+        # level (``Ids.EFFECTIVE_PROTECTION_LEVEL``) returns (see ``AccessLevel``).
+        # Without it that read is not answered with a level.
+        if protection_level is not None and not 0 <= protection_level <= 0xFFFFFFFF:
+            raise ValueError("protection_level must be a UDInt")
+        self._protection_level = protection_level
+        # ``password`` (and for the new exchange with a user, ``username``) is the one
+        # a legitimation answer must match. A matching answer lowers the session's
+        # level to ``legitimated_level``; a CPU 1512SP F-1 PN went from 3 to 0 on the
+        # right password of its local user. Each session starts at ``protection_level``.
+        if password is not None and protection_level is None:
+            raise ValueError("password needs a protection_level to report")
+        self._password = password
+        self._username = username
+        self._legitimated_level = legitimated_level
+        self._legitimation: dict[int, _SessionLegitimation] = {}
 
     @property
     def port(self) -> int:
@@ -617,16 +676,8 @@ class S7CommPlusServer:
         if use_tls:
             if not tls_cert or not tls_key:
                 raise ValueError("TLS requires tls_cert and tls_key")
-            self._ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            self._ssl_context.minimum_version = ssl.TLSVersion.TLSv1_2
-            self._ssl_context.set_ciphers(_S7_CIPHERS)
-            _set_s7_groups(self._ssl_context)
-            self._ssl_context.load_cert_chain(tls_cert, tls_key)
-            if tls_ca:
-                self._ssl_context.load_verify_locations(tls_ca)
-                self._ssl_context.verify_mode = ssl.CERT_REQUIRED
-            else:
-                self._ssl_context.verify_mode = ssl.CERT_NONE
+            self._tls_files = (tls_cert, tls_key, tls_ca)
+            self._ssl_context = self._new_ssl_context()
 
         server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
@@ -652,6 +703,35 @@ class S7CommPlusServer:
         self._server_thread = threading.Thread(target=self._server_loop, daemon=True, name="s7commplus-server")
         self._server_thread.start()
         logger.info(f"S7CommPlus server started on {host}:{self._port} (TLS={use_tls}, V{self._protocol_version})")
+
+    def _new_ssl_context(self) -> ssl.SSLContext:
+        """A server TLS context for the certificate, key and CA given to :meth:`start`."""
+        tls_cert, tls_key, tls_ca = self._tls_files
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.set_ciphers(_S7_CIPHERS)
+        _set_s7_groups(context)
+        context.load_cert_chain(tls_cert, tls_key)
+        if tls_ca:
+            context.load_verify_locations(tls_ca)
+            context.verify_mode = ssl.CERT_REQUIRED
+        else:
+            context.verify_mode = ssl.CERT_NONE
+        return context
+
+    def _tls_handshake_with_oms_secret(self, sock: socket.socket) -> tuple[Any, Any, Any, Optional[bytes]]:
+        """The TLS handshake of one connection, plus its OMS exporter secret when a ``password`` is set.
+
+        The new legitimation answer is encrypted with that secret. CPython's ssl
+        cannot export it, so, as the clients do, the handshake runs on a context of
+        its own whose key log holds this session only.
+        """
+        if self._password is None:
+            return (*self._server_tls_handshake(sock), None)
+        context = self._new_ssl_context()
+        with _tls_key_log(context) as keylog_path:
+            ssl_obj, in_bio, out_bio = self._server_tls_handshake(sock, context)
+            return ssl_obj, in_bio, out_bio, _derive_oms_secret(ssl_obj, keylog_path)
 
     def stop(self) -> None:
         """Stop the server."""
@@ -700,6 +780,8 @@ class S7CommPlusServer:
 
     def _handle_client(self, client_sock: socket.socket, address: tuple[str, int]) -> None:
         """Handle a single client connection."""
+        # The session this connection created, whose protection state goes with it.
+        legitimation_session: Optional[int] = None
         try:
             client_sock.settimeout(self._client_timeout)
 
@@ -715,6 +797,7 @@ class S7CommPlusServer:
             # Per-client TLS state (None until activated). Like a real S7-1500, TLS records
             # are tunneled inside COTP DT frames — the TPKT/COTP headers stay unencrypted.
             tls: dict[str, Any] = {"obj": None, "in": None, "out": None}
+            oms_secret: Optional[bytes] = None
 
             def recv_app_frame() -> Optional[bytes]:
                 raw = self._recv_s7commplus_frame(client_sock)
@@ -797,6 +880,12 @@ class S7CommPlusServer:
                     if response is not None:
                         if session_id == 0 and len(response) >= 14:
                             session_id = struct.unpack_from(">I", response, 9)[0]
+                        if func_code == FunctionCode.CREATE_OBJECT and self._protection_level is not None:
+                            object_ids, _, _ = parse_create_object_session_id(response[10:])
+                            if object_ids:
+                                legitimation_session = object_ids[0]
+                                if oms_secret is not None:
+                                    self._session_legitimation(legitimation_session).oms_secret = oms_secret
                         if request_version == ProtocolVersion.V3 and func_code is not None:
                             response_integrity_id = integrity_id_read if func_code in READ_FUNCTION_CODES else integrity_id_write
                             v1_after_body = self._protocol_version == ProtocolVersion.V1 and self._v1_integrity_id_after_body
@@ -849,7 +938,7 @@ class S7CommPlusServer:
                         and self._ssl_context is not None
                         and func_code == FunctionCode.INIT_SSL
                     ):
-                        tls["obj"], tls["in"], tls["out"] = self._server_tls_handshake(client_sock)
+                        tls["obj"], tls["in"], tls["out"], oms_secret = self._tls_handshake_with_oms_secret(client_sock)
                         logger.debug(f"TLS activated (COTP-tunneled) for client {address}")
 
                     # Update IntegrityId counters based on function code (V2+).
@@ -871,6 +960,9 @@ class S7CommPlusServer:
         except Exception as e:
             logger.debug(f"Client handler error: {e}")
         finally:
+            if legitimation_session is not None:
+                with self._lock:
+                    self._legitimation.pop(legitimation_session, None)
             try:
                 client_sock.close()
             except Exception:
@@ -920,7 +1012,7 @@ class S7CommPlusServer:
             raise ConnectionError("Invalid V3 HMAC")
         return bytes(application_data)
 
-    def _server_tls_handshake(self, sock: socket.socket) -> tuple[Any, Any, Any]:
+    def _server_tls_handshake(self, sock: socket.socket, context: Optional[ssl.SSLContext] = None) -> tuple[Any, Any, Any]:
         """Perform the server-side TLS handshake, tunneling records through COTP DT frames.
 
         Between records it waits for as long as the server runs, not just the
@@ -928,10 +1020,11 @@ class S7CommPlusServer:
         Finished makes that Finished draw a reset, and the client then fails
         on its first request after the handshake (CI runners can stall that long).
         """
-        assert self._ssl_context is not None
+        context = context or self._ssl_context
+        assert context is not None
         in_bio = ssl.MemoryBIO()
         out_bio = ssl.MemoryBIO()
-        ssl_obj = self._ssl_context.wrap_bio(in_bio, out_bio, server_side=True)
+        ssl_obj = context.wrap_bio(in_bio, out_bio, server_side=True)
         while True:
             try:
                 ssl_obj.do_handshake()
@@ -1215,6 +1308,12 @@ class S7CommPlusServer:
             response += bytes([ElementID.ATTRIBUTE])
             response += encode_uint32_vlq(ObjectId.SERVER_SESSION_VERSION)
             response += self._build_server_session_version_struct()
+        elif self._device_string is not None:
+            # A real PLC's ServerSessionVersion is a Struct whose element 319 is the
+            # device string. 0x0132 is that same attribute, so it is left out.
+            response += bytes([ElementID.ATTRIBUTE])
+            response += encode_uint32_vlq(ObjectId.SERVER_SESSION_VERSION)
+            response += self._device_session_version(self._device_string)
         else:
             # Simple mode: protocol version + ServerSessionVersion as UDINT.
             # Safe to emit 0x0132 here because there's only one occurrence.
@@ -1262,6 +1361,16 @@ class S7CommPlusServer:
         buf += paom
 
         # Struct terminator
+        buf += bytes([0x00])
+        return bytes(buf)
+
+    @staticmethod
+    def _device_session_version(device: str) -> bytes:
+        """A ServerSessionVersion Struct(314) that holds only the device string (element 319)."""
+        paom = device.encode("utf-8")
+        buf = bytearray([0x00, DataType.STRUCT])
+        buf += struct.pack(">I", 314)
+        buf += encode_uint32_vlq(319) + bytes([0x00, DataType.WSTRING]) + encode_uint32_vlq(len(paom)) + paom
         buf += bytes([0x00])
         return bytes(buf)
 
@@ -1753,6 +1862,9 @@ class S7CommPlusServer:
         value = self._identification_value(request_data)
         if value is not None:
             return self._get_var_substreamed_reply(seq_num, value)
+        value = self._protection_value(session_id, request_data)
+        if value is not None:
+            return self._get_var_substreamed_reply(seq_num, value)
         response = bytearray()
         response += self._build_response_header(FunctionCode.GET_VAR_SUBSTREAMED, seq_num)
         response += encode_uint64_vlq(0)  # ReturnValue: success
@@ -1801,6 +1913,81 @@ class S7CommPlusServer:
                 return encode_timestamp_pvalue(self.plc_time_ns)
             return b"" if self.module_name is None else encode_wstring_pvalue(self.module_name)
         return None
+
+    def _session_legitimation(self, session_id: int) -> _SessionLegitimation:
+        """The protection state of a session, created at ``protection_level`` on first use."""
+        assert self._protection_level is not None
+        with self._lock:
+            return self._legitimation.setdefault(session_id, _SessionLegitimation(self._protection_level))
+
+    def _protection_value(self, session_id: int, request_data: bytes) -> Optional[bytes]:
+        """The reply value for a protection-level or challenge read, or None for any other read.
+
+        Only with ``protection_level`` set: the session's level as a UDInt, and with a
+        ``password`` a fresh 20-byte challenge (the configured ``session_challenge``,
+        if any) for each read of ``ServerSessionRequest``.
+        """
+        if self._protection_level is None:
+            return None
+        try:
+            address, _ = decode_uint32_vlq(request_data, 7)
+        except ValueError:
+            return None
+        state = self._session_legitimation(session_id)
+        if address == Ids.EFFECTIVE_PROTECTION_LEVEL:
+            return bytes([0x00, DataType.UDINT]) + encode_uint32_vlq(state.level)
+        if address == LegitimationId.SERVER_SESSION_REQUEST and self._password is not None:
+            state.challenge = self._session_challenge if self._session_challenge is not None else os.urandom(20)
+            return bytes([0x10, DataType.USINT]) + encode_uint32_vlq(len(state.challenge)) + state.challenge
+        return None
+
+    def _check_legitimation(self, session_id: int, address: int, request_data: bytes, offset: int) -> int:
+        """Check a legitimation answer against ``password``; return the SetVariable's return value.
+
+        A legacy answer (``ServerSessionResponse``) and a new one (``Legitimate``)
+        must equal what s7commplus's own client builds for the last challenge of
+        the session, the new one with the session's OMS secret and ``username``.
+        A right answer lowers the session's level to ``legitimated_level``. A
+        wrong, malformed or unexpected answer leaves it and is refused.
+        """
+        assert self._password is not None
+        state = self._session_legitimation(session_id)
+        challenge = state.challenge
+        state.challenge = None  # each challenge answers once
+        expected: Optional[bytes] = None
+        if address == LegitimationId.SERVER_SESSION_RESPONSE:
+            refused = _LEGACY_LEGITIMATION_REFUSED
+            header = bytes([0x10, DataType.USINT])
+            if challenge is not None and len(challenge) == 20:
+                expected = build_legacy_response(self._password, challenge)
+        else:
+            refused = _NEW_LEGITIMATION_REFUSED
+            header = bytes([0x00, DataType.BLOB, 0x00])
+            oms_secret = state.oms_secret
+            if oms_secret is not None:
+                # The key rolls with every new-style attempt, right or wrong, as the
+                # reference driver rolls it (thomas-v2/S7CommPlusDriver,
+                # Legitimation/Legitimation.cs, "Roll key" before each answer).
+                state.oms_secret = derive_legitimation_key(oms_secret)
+                if challenge is not None:
+                    expected = build_new_response(self._password, challenge, oms_secret, self._username)
+        try:
+            if request_data[offset : offset + len(header)] != header:
+                raise ValueError("unexpected PValue header")
+            size, used = decode_uint32_vlq(request_data, offset + len(header))
+            start = offset + len(header) + used
+            if start + size > len(request_data):
+                raise ValueError("answer runs past the request")
+            answer = request_data[start : start + size]
+        except ValueError as exc:
+            logger.warning("SetVariable: refused a malformed legitimation answer: %s", exc)
+            return refused
+        if expected is None or not hmac.compare_digest(answer, expected):
+            logger.info("SetVariable: refused a legitimation answer, protection level stays %d", state.level)
+            return refused
+        logger.info("SetVariable: legitimated, protection level %d -> %d", state.level, self._legitimated_level)
+        state.level = self._legitimated_level
+        return 0
 
     def _get_var_substreamed_reply(self, seq_num: int, value: bytes) -> bytes:
         """A GetVarSubStreamed reply laid out as the PLCs in the identification captures answer.
@@ -1854,9 +2041,12 @@ class S7CommPlusServer:
         if address == Ids.CPU_COMMON_TIME and _count == 1:
             if address in self.refused_reads or not self._apply_time_write(request_data, 4 + consumed + address_length):
                 return self._build_error_response(seq_num, session_id, FunctionCode.SET_VARIABLE)
+        return_value = 0
+        if self._password is not None and address in (LegitimationId.SERVER_SESSION_RESPONSE, LegitimationId.LEGITIMATE):
+            return_value = self._check_legitimation(session_id, address, request_data, 4 + consumed + address_length)
         response = bytearray()
         response += self._build_response_header(FunctionCode.SET_VARIABLE, seq_num)
-        response += encode_uint32_vlq(0)  # Return code: success
+        response += encode_uint64_vlq(return_value)  # Return code: 0 is success
         response += struct.pack(">I", 0)
         return bytes(response)
 
