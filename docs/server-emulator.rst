@@ -56,6 +56,11 @@ Everything else is answered with an item error, never with a value:
 ``DataBlock.read`` and ``DataBlock.write`` raise ``IndexError`` for a range outside
 the block. A read is never padded, and a refused write changes nothing.
 
+Pass ``read_only=True`` to ``register_db``, ``register_raw_db`` or
+``register_symbolic_db`` for a block that is write-protected in the device:
+every client write to it is answered with an item error and changes nothing,
+while ``DataBlock.write`` on the server side still works.
+
 Block properties
 ----------------
 

@@ -245,6 +245,7 @@ class DataBlock:
         self.data = bytearray(size)
         self.variables: dict[str, DBVariable] = {}
         self.lock = threading.Lock()
+        self.read_only = False
         # Assign a unique object ID for the S7CommPlus object tree
         self.object_id = 0x00010000 | (number & 0xFFFF)
         # Symbolic access, set by S7CommPlusServer.register_symbolic_db(): the type-info RID a LID=1
@@ -506,7 +507,9 @@ class S7CommPlusServer:
     def cpu_state(self, state: CPUState) -> None:
         self._cpu_state = state
 
-    def register_db(self, db_number: int, variables: dict[str, tuple[str, int]], size: int = 1024) -> DataBlock:
+    def register_db(
+        self, db_number: int, variables: dict[str, tuple[str, int]], size: int = 1024, *, read_only: bool = False
+    ) -> DataBlock:
         """Register a data block with named variables.
 
         Args:
@@ -514,6 +517,7 @@ class S7CommPlusServer:
             variables: Dict mapping variable name to (type_name, byte_offset)
                        e.g. {"temperature": ("Real", 0), "count": ("Int", 4)}
             size: Data block size in bytes
+            read_only: Refuse every client write to the block with an item error
 
         Returns:
             The created DataBlock
@@ -530,21 +534,24 @@ class S7CommPlusServer:
         db = DataBlock(db_number, size)
         for name, (type_name, offset) in variables.items():
             db.add_variable(name, type_name, offset)
+        db.read_only = read_only
         self._data_blocks[db_number] = db
         return db
 
-    def register_raw_db(self, db_number: int, data: bytearray) -> DataBlock:
+    def register_raw_db(self, db_number: int, data: bytearray, *, read_only: bool = False) -> DataBlock:
         """Register a data block with raw data (no named variables).
 
         Args:
             db_number: Data block number
             data: Initial data block content
+            read_only: Refuse every client write to the block with an item error
 
         Returns:
             The created DataBlock
         """
         db = DataBlock(db_number, len(data))
         db.data = data
+        db.read_only = read_only
         self._data_blocks[db_number] = db
         return db
 
@@ -555,6 +562,8 @@ class S7CommPlusServer:
         type_info_rid: int,
         type_info_reply: bytes,
         symbols: Mapping[tuple[int, ...], tuple[str, int, int]],
+        *,
+        read_only: bool = False,
     ) -> DataBlock:
         """Register a data block that browse() and symbolic reads and writes can reach.
 
@@ -571,6 +580,7 @@ class S7CommPlusServer:
             symbols: Per LID path after the DB (``(0x28, 1)`` for access id ``28.1``),
                 the type name (``"Bool"``, ``"Int"``, ...), byte offset and bit offset.
                 A Bool reads and writes its one bit; any other type its whole bytes.
+            read_only: Refuse every client write to the block with an item error.
 
         Returns:
             The created DataBlock
@@ -588,7 +598,7 @@ class S7CommPlusServer:
                 raise ValueError(f"Unknown type name: {type_name!r}")
             wire_type, size = _SOFT_TO_WIRE[soft_type]
             resolved[tuple(lids)] = (DataType(wire_type), byte_offset, bit_offset, size)
-        db = self.register_raw_db(db_number, data)
+        db = self.register_raw_db(db_number, data, read_only=read_only)
         db.type_info_rid = type_info_rid
         db.symbols = resolved
         self._type_info_reply = type_info_reply
@@ -1727,7 +1737,7 @@ class S7CommPlusServer:
         if item is not None:
             return self._write_item(item, data)
         db = self._symbolic_db(access_area)
-        return db.write_symbol(tuple(lids), data) if db is not None else False
+        return db.write_symbol(tuple(lids), data) if db is not None and not db.read_only else False
 
     def _read_item(self, item: Optional[tuple[int, int, int]]) -> Optional[bytes]:
         """The bytes one item addresses, or None when the emulator cannot serve it.
@@ -1758,7 +1768,7 @@ class S7CommPlusServer:
             return False
         db_num, byte_offset, byte_size = item
         db = self._data_blocks.get(db_num)
-        if db is None or len(data) != byte_size:
+        if db is None or db.read_only or len(data) != byte_size:
             return False
         try:
             db.write(byte_offset, data)
