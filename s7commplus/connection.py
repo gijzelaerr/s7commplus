@@ -316,6 +316,24 @@ def _check_certificate_pin(tls_cert_fingerprint: Optional[str], use_tls: bool) -
     return expected
 
 
+def _check_username(username: str, password: Optional[str], use_tls: bool) -> None:
+    """Refuse a ``connect()`` user name that could not be used.
+
+    A user name (a login of the PLC's local user management) goes into the
+    new legitimation exchange together with a password, and that exchange
+    needs TLS. Both clients call this before any network I/O.
+
+    Raises:
+        ValueError: If ``username`` is given without a password, or without ``use_tls``.
+    """
+    if not username:
+        return
+    if not password:
+        raise ValueError("username needs a password: a user login sends both")
+    if not use_tls:
+        raise ValueError("username requires use_tls=True: a user login uses the TLS legitimation")
+
+
 def _resolve_use_tls(use_tls: "bool | str") -> tuple[bool, bool]:
     """Split ``connect(use_tls=...)`` into (try TLS first, automatic mode).
 
@@ -342,6 +360,8 @@ def _plaintext_fallback_refusal(params: Mapping[str, Any]) -> Optional[str]:
         return "a CA certificate is configured (tls_ca)"
     if params.get("tls_cert") is not None or params.get("tls_key") is not None:
         return "a client certificate is configured (tls_cert/tls_key)"
+    if params.get("username"):
+        return "a user name is given"
     if params.get("password") is not None:
         return "a password is given"
     return None
@@ -801,7 +821,7 @@ class S7CommPlusConnection(SessionCore):
         """
         if not self._connected:
             raise S7ConnectionError("Not connected")
-        plan = self._plan_legitimation(password)
+        plan = self._plan_legitimation(password, username)
         if plan is None:
             return
         mode, level_before = plan

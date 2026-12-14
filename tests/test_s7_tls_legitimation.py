@@ -274,3 +274,110 @@ class TestAnswerCheck:
         server = self._server()
         answer = bytes([0x00, DataType.BLOB, 0x00, 16]) + bytes(16)
         assert server._check_legitimation(self.SESSION, LegitimationId.LEGITIMATE, answer, 0) == 0x80008318FFFFFF9C
+
+
+class TestConnectWithUsername:
+    """``connect(username=...)``: a UMAC user login in the new exchange, kept for reconnects."""
+
+    OPTIONS = dict(device_string=NEW_DEVICE, protection_level=AccessLevel.HMI_ACCESS, password="secret", username="admin")
+
+    @staticmethod
+    def _connect(server: S7CommPlusServer, certificate: tuple[str, str], password: str, username: str) -> S7CommPlusClient:
+        client = S7CommPlusClient()
+        client.connect("127.0.0.1", port=server.port, use_tls=True, tls_ca=certificate[0], password=password, username=username)
+        return client
+
+    def test_right_user_drops_the_level(self, certificate: tuple[str, str]) -> None:
+        with emulator(certificate, **self.OPTIONS) as server:
+            client = self._connect(server, certificate, "secret", "admin")
+            try:
+                assert client.protection_level == AccessLevel.NONE
+                assert client.db_read(1, 2, 4) == bytes([2, 3, 4, 5])
+            finally:
+                client.disconnect()
+
+    def test_reconnect_logs_in_as_the_same_user(self, certificate: tuple[str, str]) -> None:
+        with emulator(certificate, **self.OPTIONS) as server:
+            client = self._connect(server, certificate, "secret", "admin")
+            try:
+                client.reconnect()
+                # Each session starts at HMI_ACCESS, so NONE means the new one logged in too.
+                assert client.protection_level == AccessLevel.NONE
+            finally:
+                client.disconnect()
+
+    @pytest.mark.parametrize(("password", "username"), [("secret", "operator"), ("wrong", "admin"), ("secret", "")])
+    def test_wrong_user_or_password_is_refused(self, certificate: tuple[str, str], password: str, username: str) -> None:
+        with emulator(certificate, **self.OPTIONS) as server:
+            with pytest.raises(S7AuthenticationError):
+                self._connect(server, certificate, password, username)
+
+    def test_legacy_plc_refuses_a_username_before_any_challenge(self, certificate: tuple[str, str]) -> None:
+        options = dict(device_string=LEGACY_DEVICE, protection_level=AccessLevel.HMI_ACCESS, password="secret")
+        with emulator(certificate, **options) as server:
+            with pytest.raises(S7ConnectionError, match="only the legacy legitimation"):
+                self._connect(server, certificate, "secret", "admin")
+            assert all(state.challenge is None for state in server._legitimation.values())
+
+    def test_authenticate_on_a_legacy_plc_refuses_a_username(self, certificate: tuple[str, str]) -> None:
+        options = dict(device_string=LEGACY_DEVICE, protection_level=AccessLevel.HMI_ACCESS, password="secret")
+        with emulator(certificate, **options) as server, connected(server, certificate) as client:
+            with pytest.raises(S7ConnectionError, match="only the legacy legitimation"):
+                client.authenticate("secret", "admin")
+            assert client.protection_level == AccessLevel.HMI_ACCESS
+
+    @pytest.mark.parametrize(
+        ("kwargs", "message"),
+        [
+            (dict(use_tls=True, username="admin"), "needs a password"),
+            (dict(use_tls=True, username="admin", password=""), "needs a password"),
+            (dict(use_tls=False, username="admin", password="secret"), "requires use_tls=True"),
+        ],
+    )
+    def test_usage_errors_before_any_io(self, kwargs: dict[str, object], message: str) -> None:
+        client = S7CommPlusClient()
+        with pytest.raises(ValueError, match=message):
+            client.connect("192.0.2.1", port=1, **kwargs)  # type: ignore[arg-type]
+        assert client._connect_params is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("kwargs", "message"),
+        [
+            (dict(use_tls=True, username="admin"), "needs a password"),
+            (dict(use_tls=False, username="admin", password="secret"), "requires use_tls=True"),
+        ],
+    )
+    async def test_async_usage_errors_before_any_io(self, kwargs: dict[str, object], message: str) -> None:
+        client = S7CommPlusAsyncClient()
+        with pytest.raises(ValueError, match=message):
+            await client.connect("192.0.2.1", port=1, **kwargs)  # type: ignore[arg-type]
+        assert client._connect_params is None
+
+    @pytest.mark.asyncio
+    async def test_async_right_and_wrong_logins(self, certificate: tuple[str, str]) -> None:
+        with emulator(certificate, **self.OPTIONS) as server:
+            for password, username in (("secret", "operator"), ("wrong", "admin")):
+                refused = S7CommPlusAsyncClient()
+                with pytest.raises(S7AuthenticationError):
+                    await refused.connect(
+                        "127.0.0.1", port=server.port, use_tls=True, tls_ca=certificate[0], password=password, username=username
+                    )
+            client = S7CommPlusAsyncClient()
+            await client.connect(
+                "127.0.0.1", port=server.port, use_tls=True, tls_ca=certificate[0], password="secret", username="admin"
+            )
+            try:
+                assert client.protection_level == AccessLevel.NONE
+                await client.reconnect()
+                assert client.protection_level == AccessLevel.NONE
+                assert await client.db_read(1, 0, 2) == bytes([0, 1])
+            finally:
+                await client.disconnect()
+
+
+def test_auto_tls_does_not_fall_back_with_a_username() -> None:
+    from s7commplus.connection import _plaintext_fallback_refusal
+
+    assert _plaintext_fallback_refusal({"username": "admin"}) == "a user name is given"
+    assert _plaintext_fallback_refusal({"username": ""}) is None

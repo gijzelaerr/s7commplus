@@ -127,11 +127,12 @@ async def test_async_failed_reconnect_keeps_the_parameters(server: tuple[S7CommP
 
 
 def _legitimation(client: S7CommPlusAsyncClient, level_after: int) -> ExitStack:
-    """Stub the legitimation exchange; the PLC then reports ``level_after``."""
+    """Stub the new legitimation exchange (the one that carries a username); the PLC then reports ``level_after``."""
     stack = ExitStack()
-    stack.enter_context(patch.object(client._connection, "_decide_legitimation_mode", return_value=LegitimationType.LEGACY))
+    stack.enter_context(patch.object(client._connection, "_decide_legitimation_mode", return_value=LegitimationType.NEW))
+    stack.enter_context(patch.object(client._connection, "_oms_secret", bytes(32)))
     stack.enter_context(patch.object(client._connection, "_get_legitimation_challenge", AsyncMock(return_value=bytes(20))))
-    stack.enter_context(patch.object(client._connection, "_send_legitimation_legacy", AsyncMock()))
+    stack.enter_context(patch.object(client._connection, "_send_legitimation_new", AsyncMock()))
     stack.enter_context(patch.object(client._connection, "_get_effective_protection_level", AsyncMock(return_value=level_after)))
     return stack
 

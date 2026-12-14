@@ -1054,7 +1054,7 @@ class SessionCore:
         logger.debug(f"PLC device string: {version_string}")
         return decide_legitimation_mode(version_string)
 
-    def _plan_legitimation(self, password: str) -> Optional[tuple[LegitimationType, int]]:
+    def _plan_legitimation(self, password: str, username: str = "") -> Optional[tuple[LegitimationType, int]]:
         """Check that ``authenticate()`` can and must legitimate; return the mode and the level before.
 
         Returns ``None`` when there is nothing to do: the PLC already grants
@@ -1062,7 +1062,9 @@ class SessionCore:
 
         Raises:
             S7ConnectionError: TLS is not active, the PLC reports no protection
-                level, or its firmware does not support legitimation.
+                level, its firmware does not support legitimation, or a
+                ``username`` is given to a PLC that only knows the legacy
+                exchange, which carries no user name.
         """
         if not self._tls_active:
             raise S7ConnectionError("Legitimation requires TLS. Connect with use_tls=True.")
@@ -1082,6 +1084,13 @@ class SessionCore:
         mode = self._decide_legitimation_mode()
         if mode is None:
             raise S7ConnectionError("PLC firmware version does not support legitimation")
+        if username and mode is LegitimationType.LEGACY:
+            # The legacy answer is the password hash XORed with the challenge: there is
+            # no place for a user name, so sending it would log in as someone else.
+            raise S7ConnectionError(
+                "PLC firmware supports only the legacy legitimation, which has no user name; "
+                "log in with the access-level password and no username"
+            )
         logger.info(f"Using {mode.name.lower()} legitimation")
         return mode, level_before
 

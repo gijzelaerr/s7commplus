@@ -8,7 +8,10 @@ state, and read or set the PLC's clock.
 The PLC password is never logged or echoed. Give it through the
 ``S7COMMPLUS_PASSWORD`` environment variable or type it at the prompt that
 ``--ask-password`` shows; ``--password VALUE`` also works, but leaves the
-password in the process list and the shell history.
+password in the process list and the shell history. A user of the PLC's local
+user management logs in with ``--username NAME`` (or ``S7COMMPLUS_USERNAME``)
+over TLS; given a user name and no password, a command on a terminal prompts
+for it.
 
 ``--tls-ca``, ``--tls-cert``, ``--tls-key`` and ``--tls-cert-fingerprint``
 (``--pin``) imply ``--tls``: asking for a certificate check never leaves the

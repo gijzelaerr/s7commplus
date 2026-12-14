@@ -5,7 +5,7 @@ Installing the package also installs a ``s7commplus`` command, a thin wrapper
 around :class:`~s7commplus.Client` for the common field tasks. Each command that
 talks to a PLC, which today is every command below, takes the connection
 options after the command name: ``--host`` (required), ``--port``, the password
-options described below, and the TLS options ``--tls``, ``--tls-ca``,
+and ``--username`` options described below, and the TLS options ``--tls``, ``--tls-ca``,
 ``--tls-cert``, ``--tls-key`` and ``--tls-cert-fingerprint`` (alias ``--pin``).
 ``s7commplus COMMAND --help`` lists them all.
 
@@ -43,6 +43,26 @@ over ``S7COMMPLUS_PASSWORD``; an empty variable means no password.
 with ``--ask-password``), but other users on the machine can see it in the
 process list and it stays in the shell history, so keep it for throwaway test
 setups.
+
+User logins
+-----------
+
+A PLC set up with local user management (UMAC) takes a user name with the
+password. Give it with ``--username NAME`` or the ``S7COMMPLUS_USERNAME``
+environment variable (``--username`` wins; ``--username ''`` means none). A user
+login uses the new legitimation exchange, so it needs TLS; a PLC whose firmware
+only knows the legacy exchange refuses it, and the command exits with 1.
+
+With a user name and no password from the options above, the command prompts for
+the password, without echoing, when it runs on a terminal; without a terminal
+that is a usage error (exit 2):
+
+.. code-block:: console
+
+   s7commplus info --host 192.168.1.10 --pin 3f1a...c09e --username operator   # prompts
+
+   export S7COMMPLUS_USERNAME=operator S7COMMPLUS_PASSWORD='...'
+   s7commplus db-read --host 192.168.1.10 --tls 1 0 4
 
 Browse and read
 ---------------
