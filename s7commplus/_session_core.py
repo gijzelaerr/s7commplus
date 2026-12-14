@@ -797,9 +797,10 @@ class SessionCore:
         if attrs.session_challenge is not None:
             self._session_challenge = attrs.session_challenge
             logger.info(f"Session challenge captured ({len(attrs.session_challenge)} bytes)")
+        # Roles (305) is kept whether or not the PLC also sent Role (299).
+        self._server_session_roles = attrs.server_session_roles
         if attrs.server_session_role is not None:
             self._server_session_role = attrs.server_session_role
-            self._server_session_roles = attrs.server_session_roles
             if attrs.server_session_role & SERVER_SESSION_ROLE_SECURED_BIT:
                 logger.info(
                     "ServerSession.Role bit 0x20000000 is set; observed on secured "
