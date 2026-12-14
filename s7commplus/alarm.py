@@ -550,8 +550,11 @@ def _parse_alarm_notification(frame: bytes, language_ids: Sequence[LanguageId | 
     if change_counter:
         offset += 1
     else:
+        # The change counter follows the timestamp, as in a data notification
+        # (subscription.parse_subscription_notification).
         timestamp = struct.unpack_from(">Q", data, offset)[0]
-        offset += 9  # timestamp plus additional change counter
+        change_counter = data[offset + 8]
+        offset += 9
     # Skip the data-change value list. Alarm-only subscriptions terminate it with zero.
     while offset < len(data) and data[offset] != 0:
         raise ValueError("Mixed data/alarm notifications are not supported")
