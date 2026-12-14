@@ -505,6 +505,10 @@ def test_cli_write_encodes_the_value(
         ["db-read", "1", "0", "0"],
         ["db-write", "1", "4294967296", "--hex", "00"],
         ["state", "--port", "70000"],
+        ["state", "--timeout", "0"],
+        ["state", "--timeout", "-1"],
+        ["state", "--timeout", "soon"],
+        ["state", "--timeout", "3601"],
         ["write", "DB1.x", "--string", "bad \udcff"],  # a lone surrogate, which UTF-8 cannot encode
     ],
 )
@@ -601,6 +605,12 @@ def test_cli_state(fake_client: _FakeClient, capsys: pytest.CaptureFixture[str])
     assert capsys.readouterr().out.strip() == "RUN"
     assert fake_client.connect_kwargs["use_tls"] is False
     assert fake_client.connect_kwargs["password"] is None
+    assert fake_client.connect_kwargs["timeout"] == 5.0
+
+
+def test_cli_timeout_is_passed_through(fake_client: _FakeClient) -> None:
+    assert main(["state", "--host", "plc", "--timeout", "30"]) == 0
+    assert fake_client.connect_kwargs["timeout"] == 30.0
 
 
 def test_cli_password_option_is_passed_through(fake_client: _FakeClient, capsys: pytest.CaptureFixture[str]) -> None:

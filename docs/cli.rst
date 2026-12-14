@@ -4,7 +4,9 @@ Command-line interface
 Installing the package also installs a ``s7commplus`` command, a thin wrapper
 around :class:`~s7commplus.Client` for the common field tasks. Each command that
 talks to a PLC, which today is every command below, takes the connection
-options after the command name: ``--host`` (required), ``--port``, the password
+options after the command name: ``--host`` (required), ``--port``, ``--timeout``
+(seconds for the connection setup, default 5; raise it on a slow link such as a
+VPN, where a TLS handshake alone can take several seconds), the password
 and ``--username`` options described below, and the TLS options ``--tls``, ``--tls-ca``,
 ``--tls-cert``, ``--tls-key`` and ``--tls-cert-fingerprint`` (alias ``--pin``).
 ``s7commplus COMMAND --help`` lists them all.
