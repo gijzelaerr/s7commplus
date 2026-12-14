@@ -291,6 +291,20 @@ def test_parse_alarm_notification() -> None:
     assert notification.alarms[0].texts[1033].alarm_text == "Alert"
 
 
+def test_parse_alarm_notification_with_timestamp_reports_the_change_counter() -> None:
+    """With a timestamp, the change counter is the byte after it, as in a data notification."""
+    body = bytearray([Opcode.NOTIFICATION])
+    body += struct.pack(">IHHH", 0x11223344, 0, 0, 0)
+    body += b"\x05" + encode_uint32_vlq(12) + struct.pack(">Q", 0x0000000000000102) + b"\x07"
+    body += b"\x00"  # end of data-change values
+    body += struct.pack(">IH", 0x11223344, 0) + b"\x81" + _alarm_object(with_texts=False)
+    frame = struct.pack(">BBH", 0x72, ProtocolVersion.V2, len(body)) + body + struct.pack(">BBH", 0x72, ProtocolVersion.V2, 0)
+    notification = parse_alarm_notification(bytes(frame))
+    assert notification.timestamp == 0x102
+    assert notification.subscription_change_counter == 7
+    assert len(notification.alarms) == 1
+
+
 def test_parse_alarm_notification_in_a_v3_frame() -> None:
     """A V1 SessionKey session sends V3 frames: the HMAC comes before the notification (CPU 1512SP F-1 PN FW V2.6)."""
     v2 = _notification_frame()
