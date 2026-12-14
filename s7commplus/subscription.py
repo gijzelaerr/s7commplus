@@ -437,7 +437,8 @@ def build_delete_subscription_request(subscription_id: int, protocol_version: in
 
 def _decode_notification_value(data: bytes, offset: int) -> tuple[bytes, int]:
     """Decode a notification PValue, including Siemens' padded BLOB form."""
-    if len(data) >= offset + 4 and data[offset] & 0x10 == 0 and data[offset + 1] == DataType.BLOB and data[offset + 2] == 0:
+    # only a scalar BLOB: an array or sparse array of BLOBs (flags 0x10, 0x20 or 0x40) has its own layout
+    if len(data) >= offset + 4 and data[offset] & 0x70 == 0 and data[offset + 1] == DataType.BLOB and data[offset + 2] == 0:
         length, width = decode_uint32_vlq(data, offset + 3)
         value_offset = offset + 3 + width
         value_end = value_offset + length

@@ -3084,6 +3084,12 @@ def _build_explore_payload_v3(explore_id: int, sequence: int = 10) -> bytes:
 # ---------------------------------------------------------------------------
 
 
+# The flags of a scalar PValue: 0x00, or 0x80, which a CPU 1512SP F-1 PN FW V1.8.4 sets on every
+# value of a read reply (``00 01 80 14 00 04 ...``, lean-s7commplus Tests.lean, gijzelaerr/lean-s7commplus#42);
+# ArrayKind.from_flags ignores that bit too. Not seen on the CPU execution unit's attributes.
+_SCALAR_FLAGS = (0x00, 0x80)
+
+
 def _parse_cpu_state(response: bytes) -> str:
     """Parse the CPU operating state from an EXPLORE(theCPUexecUnit) reply.
 
@@ -3122,7 +3128,11 @@ def _parse_cpu_state(response: bytes) -> str:
             continue
         # Both observed state attributes are scalar UINT values. Checking the
         # exact PValue header also makes a chance match inside opaque data inert.
-        if value_offset + 4 > len(response) or response[value_offset : value_offset + 2] != bytes([0, DataType.UINT]):
+        if (
+            value_offset + 4 > len(response)
+            or response[value_offset] not in _SCALAR_FLAGS
+            or response[value_offset + 1] != DataType.UINT
+        ):
             continue
         values[attribute_id].add(struct.unpack_from(">H", response, value_offset + 2)[0])
 
@@ -3163,7 +3173,7 @@ def _parse_operating_state_struct(response: bytes, offset: int) -> Optional[int]
             flags, datatype = response[offset], response[offset + 1]
             offset += 2
             if member_id == Ids.CPU_EXEC_UNIT_OPERATING_STATE:
-                if flags != 0 or datatype != DataType.DINT or offset >= len(response):
+                if flags not in _SCALAR_FLAGS or datatype != DataType.DINT or offset >= len(response):
                     return None
                 code, _ = decode_int32_vlq(response, offset)
                 return code

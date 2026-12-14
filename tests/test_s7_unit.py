@@ -305,6 +305,13 @@ class TestParseCpuState:
     def test_malformed_state_struct_is_unknown(self, response: bytes) -> None:
         assert _parse_cpu_state(response) == "UNKNOWN"
 
+    def test_flag_0x80_on_the_state_values(self) -> None:
+        # A FW V1.8.4 CPU sets flag 0x80 on its values; the state is read the same (found by the
+        # lean-s7commplus differential fuzzer, which reads both flags bytes as a scalar).
+        assert _parse_cpu_state(self.PLCSIM_STATE_RUN.replace(bytes.fromhex("9b1e0008"), bytes.fromhex("9b1e8008"))) == "RUN"
+        assert _parse_cpu_state(bytes.fromhex("a3bf0080030001a3bf0180030007")) == "RUN"
+        assert _parse_cpu_state(bytes.fromhex("a3bf0080030000a3bf0100030000")) == "STOP"
+
     def test_state_struct_with_another_id_is_not_read(self) -> None:
         # Every capture carries struct id 0xD99; a struct with another id is ignored.
         other_id = bytes.fromhex("00000d9a")
