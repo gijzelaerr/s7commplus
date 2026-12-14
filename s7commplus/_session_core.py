@@ -200,9 +200,21 @@ def _integrity_id_follows_body(family: Optional[KeyFamily], function_code: int) 
     reply: a CPU 1512SP F-1 PN FW V2.6 answers a write with ``00 14 00000000``,
     ReturnValue 0 before the IntegrityId, and its CreateObject, DeleteObject
     and SetVariable replies the same way.
+
+    GetVarSubStreamed replies start with the return value on both key families:
+    a CPU 1214C FW V4.2 answers the protection-level read with
+    ``00 00 04 01 05 00000000`` (return value 0, UDInt 1, IntegrityId 5, fill),
+    and a CPU 1211C FW V4.5.2, a CPU 1512SP F-1 PN FW V1.8.4 and a CPU 1511-1 PN
+    FW V2.9.9 end every captured one with the IntegrityId and four zero bytes
+    (lean-s7commplus docs/plans/implementation.md, "Captured on 2026-12-06";
+    the id is the request's id plus the sequence number, "Reply IntegrityId
+    values"). Read as a leading IntegrityId, a short non-zero return value was
+    dropped and the reply's IntegrityId reported in its place.
     """
     if family == KeyFamily.PLCSIM:
         return True
+    if function_code == FunctionCode.GET_VAR_SUBSTREAMED:
+        return family in (KeyFamily.S7_1500, KeyFamily.S7_1200)
     if family == KeyFamily.S7_1500:
         return function_code in _WRITE_CLASS_FUNCTIONS
     return family == KeyFamily.S7_1200 and function_code in (
