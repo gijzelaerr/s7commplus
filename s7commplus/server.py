@@ -36,7 +36,7 @@ import struct
 import threading
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Any, Callable, Optional
 
@@ -109,6 +109,186 @@ class _SessionLegitimation:
     challenge: Optional[bytes] = None
     #: The TLS OMS exporter secret, rolled with every new-style answer.
     oms_secret: Optional[bytes] = None
+
+
+# -- Data subscriptions --
+#
+# A real PLC answers the session CreateObject with two object ids: the session and its
+# subscription container (a CPU 1215C FW V4.2: `02 8735 8728`, session 0x3B5 and container
+# 0x3A8, tests/test_s7_real_s7_1200_handshake.py). A subscription is a CreateObject of a
+# Subscription object (class 1001) in that container; the PLC then pushes Notification PDUs
+# (opcode 0x33) with the values of its items: an initial one, then one per sample in which
+# a value changed. The notification layout follows the TIA Portal capture of a data
+# subscription in GH-710 (test_parses_tia_portal_watch_notification_from_issue_710 in
+# tests/test_s7_subscription.py):
+#
+#   33 | subscription id u32 | 04 00 00 00 00 00 | credit tick | sequence VLQ | change counter |
+#   92 reference-id u32 PValue ... | 00 | 00 00 00 00
+#
+# No capture shows these, so they follow the client (marked "uncaptured" where decided): the
+# reply to the subscription CreateObject after its return value and object id, the credit tick
+# under a finite credit limit, the record of an item the emulator cannot serve, sending only the
+# items that changed, and the absence of a reply to the credit SetVariable.
+
+#: The three reserved UInt16s after the subscription id: `04 00 00 00 00 00` in every captured
+#: notification (GH-710 and the TIA Portal golden frames of 2026-09-15).
+_NOTIFICATION_RESERVED = bytes.fromhex("040000000000")
+#: Item record of a value: 0x92, the reference id (UInt32) and the PValue (GH-710).
+_NOTIFICATION_VALUE = 0x92
+#: Item record of an item without a value: the status, then the reference id (UInt32). PLCSIM
+#: Advanced (CPU 1511, FW V2.9) answers an item it refuses with 0x13 and never sends it a value
+#: (`SubscriptionItem.from_tag`); the record layout is the client parser's, uncaptured.
+_NOTIFICATION_ITEM_ERROR = 0x13
+#: Data subscriptions have function class 0, alarm subscriptions 2 (`build_subscription_request`,
+#: `build_alarm_subscription_request`).
+_DATA_SUBSCRIPTION_FUNCTION_CLASS = 0
+#: Return value of a CreateObject in a container this session does not have: OBJECT_NOT_FOUND
+#: (-12), generic INVALID_ARGUMENT_VALUE (43), the value in `ReturnValue`'s docstring. A real
+#: PLC answers a create after its container was deleted with OBJECT_NOT_FOUND
+#: (`S7CommPlusClient.delete_subscription`); this 64-bit value is not from that capture.
+_OBJECT_NOT_FOUND = 0x8020AB001992FFF4
+#: Return value of a subscription the emulator does not serve (an alarm subscription, a
+#: malformed reference list): CLASS_NOT_SUPPORTED_FROM_CLASS_FACTORY (-15). Not a captured value.
+_SUBSCRIPTION_REFUSED = 0x800000000000FFF1
+#: The first id the emulator gives a subscription container or subscription. The PLCSIM capture
+#: of 2026-09-15 numbers the session (0x7000103D), its container (0x7000103E) and two
+#: subscriptions (0x7000103F, 0x70001040) from one counter in this range.
+_FIRST_OBJECT_ID = 0x70000001
+
+
+@dataclass(frozen=True)
+class _SubscriptionItem:
+    """One item of a subscription's reference list: its reference id and address."""
+
+    reference_id: int
+    access_area: int
+    lids: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class _SubscriptionRequest:
+    """What a subscription CreateObject asks for (see `_parse_subscription_request`)."""
+
+    container_id: int
+    function_class: int
+    change_counter: int
+    cycle_ms: int
+    credit_limit: int
+    items: tuple[_SubscriptionItem, ...]
+
+
+@dataclass
+class _Subscription:
+    """A live subscription of one session and what the emulator has sent for it."""
+
+    subscription_id: int
+    change_counter: int
+    cycle_s: float
+    #: The credit tick after which sending pauses until the client grants more; below 1: no limit.
+    credit_limit: int
+    items: tuple[_SubscriptionItem, ...]
+    next_due: float
+    sequence: int = 0
+    credit_tick: int = 0
+    #: The PValue last sent per reference id; None for an item sent as an error.
+    sent: dict[int, Optional[bytes]] = field(default_factory=dict)
+
+
+@dataclass
+class _SessionObjects:
+    """The subscription containers and subscriptions of one connection's session."""
+
+    containers: set[int] = field(default_factory=set)
+    subscriptions: dict[int, _Subscription] = field(default_factory=dict)
+
+    def next_due(self) -> Optional[float]:
+        """When the next subscription samples its items (``time.monotonic()``), or None without one."""
+        return min((subscription.next_due for subscription in self.subscriptions.values()), default=None)
+
+
+def _parse_subscription_request(request_data: bytes) -> Optional[_SubscriptionRequest]:
+    """Parse a CreateObject payload that creates a Subscription object; None for any other.
+
+    The layout is `build_subscription_request`'s, which matches the C# reference driver's
+    trace and the TIA Portal capture of 2026-09-15: the container id (UInt32), ``00 04 00``,
+    four zero bytes, the IntegrityId (a VLQ, absent on a plain V1 session), then the object:
+    0xA1, a relation id (UInt32), the class, two VLQs and the attributes.
+
+    Raises:
+        ValueError: A Subscription object whose attributes or reference list are malformed.
+    """
+    if len(request_data) < 12 or request_data[4:11] != bytes([0x00, DataType.UDINT, 0x00]) + bytes(4):
+        return None
+    container_id = struct.unpack_from(">I", request_data, 0)[0]
+    starts = [11] if request_data[11] == ElementID.START_OF_OBJECT else []
+    try:
+        starts.append(11 + decode_uint32_vlq(request_data, 11)[1])
+    except (ValueError, IndexError):
+        pass
+    for start in starts:
+        if start + 6 > len(request_data) or request_data[start] != ElementID.START_OF_OBJECT:
+            continue
+        try:
+            class_id, consumed = decode_uint32_vlq(request_data, start + 5)
+        except (ValueError, IndexError):
+            continue
+        if class_id == Ids.CLASS_SUBSCRIPTION:
+            return _parse_subscription_object(container_id, request_data, start + 5 + consumed)
+    return None
+
+
+def _parse_subscription_object(container_id: int, data: bytes, offset: int) -> _SubscriptionRequest:
+    """Parse a Subscription object's attributes, from just after its class id."""
+    try:
+        for _ in range(2):  # class flags, attribute id
+            offset += decode_uint32_vlq(data, offset)[1]
+        attributes: dict[int, bytes] = {}
+        references: Optional[list[int]] = None
+        while offset < len(data) and data[offset] == ElementID.ATTRIBUTE:
+            attribute, consumed = decode_uint32_vlq(data, offset + 1)
+            offset += 1 + consumed
+            flags, datatype = data[offset], data[offset + 1]
+            offset += 2
+            if attribute == Ids.SUBSCRIPTION_REFERENCE_LIST:
+                if datatype != DataType.UDINT:
+                    raise ValueError("the reference list is not a UDInt array")
+                count, consumed = decode_uint32_vlq(data, offset)
+                offset += consumed
+                references = []
+                for _ in range(count):
+                    value, consumed = decode_uint32_vlq(data, offset)
+                    offset += consumed
+                    references.append(value)
+                continue
+            end = skip_typed_value(data, offset, datatype, flags)
+            if end == offset and datatype != DataType.NULL:
+                raise ValueError(f"cannot skip subscription attribute {attribute}")
+            attributes[attribute] = bytes(data[offset:end])
+            offset = end
+        if references is None or len(references) < 3:
+            raise ValueError("the subscription has no reference list")
+        items: list[_SubscriptionItem] = []
+        index = 3
+        for _ in range(references[2]):
+            lid_count = (references[index] & 0xFFFF) - 1  # the access sub-area counts as one
+            lids = references[index + 6 : index + 6 + lid_count]
+            if lid_count < 1 or len(lids) != lid_count:
+                raise ValueError("a subscription reference list item is truncated")
+            items.append(_SubscriptionItem(references[index + 1], references[index + 3], tuple(lids)))
+            index += 6 + lid_count
+        function_class = attributes.get(Ids.SUBSCRIPTION_FUNCTION_CLASS_ID, b"\x00")
+        credit_limit = attributes.get(Ids.SUBSCRIPTION_CREDIT_LIMIT, b"\xff\xff")
+        cycle_ms = decode_uint32_vlq(attributes.get(Ids.SUBSCRIPTION_CYCLE_TIME, b"\x00"), 0)[0]
+    except (IndexError, struct.error) as exc:
+        raise ValueError("truncated subscription request") from exc
+    return _SubscriptionRequest(
+        container_id=container_id,
+        function_class=function_class[0] if function_class else 0,
+        change_counter=(references[0] >> 16) & 0xFF,
+        cycle_ms=cycle_ms,
+        credit_limit=struct.unpack(">h", credit_limit)[0] if len(credit_limit) == 2 else -1,
+        items=tuple(items),
+    )
 
 
 def _ascii(text: str, width: int) -> bytes:
@@ -402,6 +582,7 @@ class S7CommPlusServer:
     - V2 TLS and V3 HMAC support with IntegrityId tracking
     - Multi-client support (threaded)
     - CPU state management
+    - Data subscriptions, notified when a sampled value changes
     """
 
     #: Seconds a client socket waits for data before the request loop gives up on it.
@@ -457,6 +638,8 @@ class S7CommPlusServer:
         #: The clock (``Ids.CPU_COMMON_TIME``) in nanoseconds since 1970 UTC; a SetVariable changes it.
         self.plc_time_ns: int = 1_796_000_000 * 1_000_000_000
         self._next_session_id = 1
+        # Subscription containers and subscriptions, numbered apart from the sessions.
+        self._next_object_id = _FIRST_OBJECT_ID
 
         self._server_socket: Optional[socket.socket] = None
         self._port = 0
@@ -888,6 +1071,10 @@ class S7CommPlusServer:
             # are tunneled inside COTP DT frames — the TPKT/COTP headers stay unencrypted.
             tls: dict[str, Any] = {"obj": None, "in": None, "out": None}
             oms_secret: Optional[bytes] = None
+            # The session's subscription containers and subscriptions, and the frame version
+            # its notifications use: that of its replies.
+            objects = _SessionObjects()
+            notification_version = self._protocol_version
 
             def recv_app_frame() -> Optional[bytes]:
                 raw = self._recv_s7commplus_frame(client_sock)
@@ -925,8 +1112,24 @@ class S7CommPlusServer:
                         if out:
                             self._send_cotp_dt_raw(client_sock, out)
 
+            def send_notifications() -> None:
+                for notification in self._due_notifications(objects, time.monotonic()):
+                    send_app_frame(notification, notification_version, False)
+
+            def request_waiting() -> bool:
+                """Wait until a request arrives or a subscription falls due; True for a request."""
+                due = objects.next_due()
+                if due is None or (tls["obj"] is not None and tls["obj"].pending()):
+                    return True
+                timeout = min(max(due - time.monotonic(), 0.0), self._client_timeout)
+                readable, _, _ = select.select([client_sock], [], [], timeout)
+                return bool(readable)
+
             while self._running:
                 try:
+                    if not request_waiting():
+                        send_notifications()
+                        continue
                     data = recv_app_frame()
                     if data is None:
                         break
@@ -966,11 +1169,15 @@ class S7CommPlusServer:
                         and not session_setup_write
                     )
 
-                    response, rst = self._process_request(data, session_id, integrity_id_read, integrity_id_write)
+                    # The CreateObject that opens the session; later ones create subscriptions.
+                    opens_session = func_code == FunctionCode.CREATE_OBJECT and session_id == 0
+                    response, rst = self._process_request(
+                        data, session_id, integrity_id_read, integrity_id_write, objects=objects
+                    )
                     if response is not None:
                         if session_id == 0 and len(response) >= 14:
                             session_id = struct.unpack_from(">I", response, 9)[0]
-                        if func_code == FunctionCode.CREATE_OBJECT and self._protection_level is not None:
+                        if opens_session and self._protection_level is not None:
                             object_ids, _, _ = parse_create_object_session_id(response[10:])
                             if object_ids:
                                 legitimation_session = object_ids[0]
@@ -979,14 +1186,16 @@ class S7CommPlusServer:
                         if request_version == ProtocolVersion.V3 and func_code is not None:
                             counter = integrity_id_read if func_code in READ_FUNCTION_CODES else integrity_id_write
                             response = self._keyed_response(data, response, func_code, counter)
-                        send_app_frame(
-                            response,
-                            request_version if request_version == ProtocolVersion.V3 else self._protocol_version,
-                            split_response,
+                        notification_version = (
+                            request_version if request_version == ProtocolVersion.V3 else self._protocol_version
                         )
+                        send_app_frame(response, notification_version, split_response)
                         if self._pending_session_key is not None:
                             # The reply went out under the old key; the next request uses the new one.
                             self._session_key, self._pending_session_key = self._pending_session_key, None
+                    # Notifications follow the reply, so a new subscription's initial values
+                    # come right after its CreateObject reply.
+                    send_notifications()
 
                     if rst:
                         logger.debug(f"RST emulation: closing connection to {address}")
@@ -1010,7 +1219,8 @@ class S7CommPlusServer:
                     ):
                         if func_code in READ_FUNCTION_CODES:
                             integrity_id_read = (integrity_id_read + 1) & 0xFFFFFFFF
-                        elif func_code not in (FunctionCode.INIT_SSL, FunctionCode.CREATE_OBJECT):
+                        elif func_code != FunctionCode.INIT_SSL and not opens_session:
+                            # A subscription CreateObject uses the write counter, as the clients do.
                             integrity_id_write = (integrity_id_write + 1) & 0xFFFFFFFF
 
                 except socket.timeout:
@@ -1092,6 +1302,15 @@ class S7CommPlusServer:
             # IntegrityId follows the body (v1_session_key/ARCHITECTURE.md).
             # Its exact position is unverified on real V1 firmware.
             response = response + encode_uint32_vlq(response_integrity_id)
+        elif v1_after_body and func_code == FunctionCode.CREATE_OBJECT and (self._is_s7_1500_key() or self._is_s7_1200_key()):
+            # A CreateObject in a keyed session creates a subscription. Both key families
+            # carry a write-class reply's IntegrityId after the body (_integrity_id_follows_body:
+            # a CPU 1512SP F-1 PN FW V2.6 for family 00, a CPU 1215C FW V4.2 starting its
+            # CreateObject reply with the return value for family 01), and the clients keep
+            # this reply whole and read the return value first. No keyed subscription
+            # CreateObject reply is captured, so the id goes before the four-byte fill, as in
+            # the families' write replies.
+            response = response[:-4] + encode_uint32_vlq(response_integrity_id) + response[-4:]
         else:
             response = response[:10] + encode_uint32_vlq(response_integrity_id) + response[10:]
         return response
@@ -1292,6 +1511,8 @@ class S7CommPlusServer:
         session_id: int,
         integrity_id_read: int = 0,
         integrity_id_write: int = 0,
+        *,
+        objects: Optional[_SessionObjects] = None,
     ) -> tuple[Optional[bytes], bool]:
         """Process an S7CommPlus request and return (response, rst_after_send).
 
@@ -1304,6 +1525,11 @@ class S7CommPlusServer:
         *integrity_id_write* are the client's counters as the emulator tracks
         them; a reply to a request that carries no IntegrityId, and every V3
         reply, still carries the one for its function.
+
+        *objects* holds the connection's subscription containers and subscriptions; the
+        session CreateObject adds a container, a subscription CreateObject a subscription.
+        Without it a subscription is answered but not kept. The credit SetVariable of a
+        live subscription is answered with no reply (``None``).
         """
         if len(data) < 4:
             return None, False
@@ -1338,9 +1564,11 @@ class S7CommPlusServer:
             response = self._handle_init_ssl(seq_num)
             rst = False
         elif function_code == FunctionCode.CREATE_OBJECT:
-            response = self._handle_create_object(seq_num, request_data)
+            response = self._handle_create_object_request(seq_num, request_data, objects)
             rst = False
         elif function_code == FunctionCode.DELETE_OBJECT:
+            if objects is not None:
+                self._delete_session_object(request_data, objects)
             response = self._handle_delete_object(seq_num, req_session_id)
             rst = False
         elif function_code == FunctionCode.EXPLORE:
@@ -1350,6 +1578,8 @@ class S7CommPlusServer:
             response = self._handle_get_multi_variables(seq_num, req_session_id, request_data)
             rst = self._rst_after_symbolic_read and session_id != 0
         elif function_code == FunctionCode.SET_VARIABLE:
+            if objects is not None and self._apply_subscription_credit(request_data, objects):
+                return None, False
             response = self._handle_set_variable(seq_num, req_session_id, request_data)
             rst = False
         elif function_code == FunctionCode.SET_MULTI_VARIABLES:
@@ -1424,11 +1654,33 @@ class S7CommPlusServer:
         response += struct.pack(">I", 0)
         return bytes(response)
 
+    def _handle_create_object_request(self, seq_num: int, request_data: bytes, objects: Optional[_SessionObjects]) -> bytes:
+        """Handle CreateObject: a subscription in the session's container, else a new session.
+
+        A new session goes through `_handle_create_object`, with the signature it always
+        had (subclasses override it, e.g. lean-s7commplus's TLS integration server); the
+        container is taken from its reply's second object id.
+        """
+        try:
+            subscription = _parse_subscription_request(request_data)
+        except ValueError as exc:
+            logger.warning(f"CreateObject: refusing a malformed subscription: {exc}")
+            return self._create_object_reply(seq_num, _SUBSCRIPTION_REFUSED, [])
+        if subscription is not None:
+            return self._handle_create_subscription(seq_num, subscription, objects)
+        response = self._handle_create_object(seq_num, request_data)
+        if objects is not None:
+            object_ids, _, _ = parse_create_object_session_id(response[10:])
+            if len(object_ids) > 1:
+                objects.containers.add(object_ids[1])
+        return response
+
     def _handle_create_object(self, seq_num: int, request_data: bytes) -> bytes:
-        """Handle CreateObject -- establish a session."""
+        """Handle CreateObject -- establish a session, with its subscription container."""
         with self._lock:
             session_id = self._next_session_id
             self._next_session_id += 1
+        container_id = self._allocate_object_id()
 
         # Response header is 10 bytes (no SessionId); real PLCs return
         # the session id in the body as ObjectIds[0].
@@ -1447,10 +1699,12 @@ class S7CommPlusServer:
         # Return code: success
         response += encode_uint32_vlq(0)
 
-        # ObjectIds block: a real S7-1500 returns the usable session id here as
-        # ObjectIds[0] (NOT in the response header).  Emit a single id.
-        response += bytes([0x01])  # ObjectId count
+        # ObjectIds block: a real PLC returns the usable session id here as ObjectIds[0]
+        # (NOT in the response header), and its subscription container as ObjectIds[1]
+        # (a CPU 1215C FW V4.2: `02 8735 8728`, tests/test_s7_real_s7_1200_handshake.py).
+        response += bytes([0x02])  # ObjectId count
         response += encode_uint32_vlq(session_id)
+        response += encode_uint32_vlq(container_id)
 
         # Object with session info
         response += bytes([ElementID.START_OF_OBJECT])
@@ -1558,8 +1812,152 @@ class S7CommPlusServer:
         buf += bytes([0x00])
         return bytes(buf)
 
+    def _allocate_object_id(self) -> int:
+        """A new id for a subscription container or subscription."""
+        with self._lock:
+            object_id = self._next_object_id
+            self._next_object_id = self._next_object_id + 1 if self._next_object_id < 0xFFFFFFFF else _FIRST_OBJECT_ID
+        return object_id
+
+    @staticmethod
+    def _create_object_reply(seq_num: int, return_value: int, object_ids: Sequence[int]) -> bytes:
+        """A CreateObject reply with no object tree: return value, object ids, four zero bytes.
+
+        Uncaptured for a subscription: the clients read only the return value and the
+        object ids. The four zero bytes end it like the emulator's other replies, and give
+        the keyed layouts (`_keyed_response`) a fill to put the IntegrityId before.
+        """
+        response = bytearray()
+        response += struct.pack(">BHHHHB", Opcode.RESPONSE, 0, FunctionCode.CREATE_OBJECT, 0, seq_num, 0)
+        response += encode_uint64_vlq(return_value)
+        response += bytes([len(object_ids)])
+        for object_id in object_ids:
+            response += encode_uint32_vlq(object_id)
+        response += struct.pack(">I", 0)
+        return bytes(response)
+
+    def _handle_create_subscription(
+        self, seq_num: int, request: _SubscriptionRequest, objects: Optional[_SessionObjects]
+    ) -> bytes:
+        """Create a data subscription and answer with its object id.
+
+        The subscription samples its items every ``cycle_ms`` (at least 10 ms here) and
+        sends a notification when one of them changed, its first with all of them. Without
+        ``objects`` (a direct `_process_request` call) the reply is built but nothing is kept.
+        """
+        if request.function_class != _DATA_SUBSCRIPTION_FUNCTION_CLASS:
+            logger.info(f"CreateObject: refusing a subscription of function class {request.function_class}")
+            return self._create_object_reply(seq_num, _SUBSCRIPTION_REFUSED, [])
+        if objects is not None and request.container_id not in objects.containers:
+            return self._create_object_reply(seq_num, _OBJECT_NOT_FOUND, [])
+        subscription_id = self._allocate_object_id()
+        if objects is not None:
+            objects.subscriptions[subscription_id] = _Subscription(
+                subscription_id=subscription_id,
+                change_counter=request.change_counter,
+                cycle_s=max(request.cycle_ms, 10) / 1000,
+                credit_limit=request.credit_limit,
+                items=request.items,
+                next_due=time.monotonic(),
+            )
+        logger.debug(f"Subscription {subscription_id:#x} created with {len(request.items)} items")
+        return self._create_object_reply(seq_num, 0, [subscription_id])
+
+    def _apply_subscription_credit(self, request_data: bytes, objects: _SessionObjects) -> bool:
+        """Take a SetVariable of a live subscription's credit limit; False for any other SetVariable.
+
+        The clients send it without waiting for a reply (`send_subscription_credit`), so the
+        emulator sends none. Whether a real PLC replies is uncaptured. The value is the new
+        credit tick up to which the subscription may send.
+        """
+        try:
+            object_id = struct.unpack_from(">I", request_data, 0)[0]
+            subscription = objects.subscriptions.get(object_id)
+            if subscription is None:
+                return False
+            _count, consumed = decode_uint32_vlq(request_data, 4)
+            address, address_length = decode_uint32_vlq(request_data, 4 + consumed)
+            if address != Ids.SUBSCRIPTION_CREDIT_LIMIT:
+                return False
+            value, _ = decode_pvalue_to_bytes(request_data, 4 + consumed + address_length)
+        except (ValueError, IndexError, struct.error):
+            return False
+        if len(value) != 2:
+            return False
+        subscription.credit_limit = struct.unpack(">h", value)[0]
+        return True
+
+    def _due_notifications(self, objects: _SessionObjects, now: float) -> list[bytes]:
+        """Sample every subscription that is due and return the notifications to send, in order."""
+        notifications: list[bytes] = []
+        for subscription in list(objects.subscriptions.values()):
+            if subscription.next_due > now:
+                continue
+            subscription.next_due = now + subscription.cycle_s
+            notification = self._notification(subscription)
+            if notification is not None:
+                notifications.append(notification)
+        return notifications
+
+    def _notification(self, subscription: _Subscription) -> Optional[bytes]:
+        """The notification for one sample of ``subscription``, or None when nothing changed or no credit is left.
+
+        Values are read as a GetMultiVariables reads them (`_read_address`), so a subscription
+        serves what a read serves. Only changed items are sent after the first notification
+        (uncaptured: GH-710 shows three items in one notification, not whether all were new).
+        """
+        if 0 < subscription.credit_limit <= 255 and subscription.credit_tick == subscription.credit_limit:
+            # Out of credit until the client grants more with a SetVariable. A limit above
+            # 255 is never reached by the one-byte tick, so it does not pause (uncaptured).
+            return None
+        first = subscription.sequence == 0
+        records = bytearray()
+        for item in subscription.items:
+            value = self._read_address(item.access_area, list(item.lids))
+            if not first and subscription.sent.get(item.reference_id, b"") == value:
+                continue
+            subscription.sent[item.reference_id] = value
+            if value is None:
+                records += bytes([_NOTIFICATION_ITEM_ERROR]) + struct.pack(">I", item.reference_id)
+            else:
+                records += bytes([_NOTIFICATION_VALUE]) + struct.pack(">I", item.reference_id) + value
+        if not records and not first:
+            return None
+        subscription.sequence = (subscription.sequence + 1) & 0xFFFFFFFF
+        if subscription.credit_limit > 0:
+            # Uncaptured: the captured notifications (unlimited credit) carry tick 0. The
+            # client asks for more credit when the tick nears its limit, so it counts the
+            # notifications here, modulo 255 as the client's limit does.
+            subscription.credit_tick = subscription.credit_tick % 255 + 1
+        return (
+            bytes([Opcode.NOTIFICATION])
+            + struct.pack(">I", subscription.subscription_id)
+            + _NOTIFICATION_RESERVED
+            + bytes([subscription.credit_tick])
+            + encode_uint32_vlq(subscription.sequence)
+            + bytes([subscription.change_counter])
+            + bytes(records)
+            + b"\x00"
+            + bytes(4)
+        )
+
+    @staticmethod
+    def _delete_session_object(request_data: bytes, objects: _SessionObjects) -> None:
+        """Forget the subscription, or the container with all its subscriptions, a DeleteObject names.
+
+        Any other object id, the session's among them, changes nothing here.
+        """
+        if len(request_data) < 4:
+            return
+        object_id = struct.unpack_from(">I", request_data, 0)[0]
+        if objects.subscriptions.pop(object_id, None) is not None:
+            logger.debug(f"Subscription {object_id:#x} deleted")
+        elif object_id in objects.containers:
+            objects.containers.discard(object_id)
+            objects.subscriptions.clear()
+
     def _handle_delete_object(self, seq_num: int, session_id: int) -> bytes:
-        """Handle DeleteObject -- close a session."""
+        """Handle DeleteObject: answered with success (see `_delete_session_object`)."""
         response = bytearray()
         response += self._build_response_header(FunctionCode.DELETE_OBJECT, seq_num)
         response += encode_uint32_vlq(0)  # Return code: success
@@ -2348,7 +2746,7 @@ _V2_REPLY_FILL = 4
 
 #: SessionKey replies that key family 00 ends with the IntegrityId and four zero bytes
 #: (see `S7CommPlusServer._keyed_response`). Not the legitimation, captured on family 01
-#: only, nor CreateObject, DeleteObject or EXPLORE.
+#: only, nor DeleteObject or EXPLORE. A subscription CreateObject has its own branch there.
 _FAMILY_00_FILLED_REPLIES = frozenset(
     {
         FunctionCode.GET_MULTI_VARIABLES,

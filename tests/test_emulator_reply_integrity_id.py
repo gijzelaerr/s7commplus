@@ -321,6 +321,8 @@ def _place(family: KeyFamily, function_code: int) -> str:
         return "fill"
     if family == KeyFamily.S7_1200 and function_code in (FunctionCode.SET_MULTI_VARIABLES, FunctionCode.SET_VARIABLE):
         return "fill"
+    if function_code == FunctionCode.CREATE_OBJECT:  # a subscription, on both families
+        return "fill"
     return "lead"
 
 
