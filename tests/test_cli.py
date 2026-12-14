@@ -123,6 +123,7 @@ def fake_client(monkeypatch: pytest.MonkeyPatch) -> _FakeClient:
     client = _FakeClient()
     monkeypatch.setattr("s7commplus.cli._common.Client", lambda: client)
     monkeypatch.delenv("S7COMMPLUS_PASSWORD", raising=False)
+    monkeypatch.delenv("S7COMMPLUS_USERNAME", raising=False)
     return client
 
 
@@ -907,3 +908,149 @@ def test_cli_time_against_the_emulator(emulator: tuple[S7CommPlusServer, int], c
     assert main(["time", "--host", "127.0.0.1", "--port", str(port), "--set", "2030-01-02T03:04:05+00:00"]) == 0
     assert capsys.readouterr().out.strip() == "2030-01-02T03:04:05+00:00"
     assert server.plc_time_ns == 1_893_553_445 * 1_000_000_000
+
+
+# --- --username: a login of the PLC's local user management (UMAC) ---
+
+_USER = "op-user"
+
+
+def _tty(monkeypatch: pytest.MonkeyPatch, is_tty: bool) -> None:
+    monkeypatch.setattr("s7commplus.cli._common.sys.stdin", SimpleNamespace(isatty=lambda: is_tty))
+
+
+@pytest.mark.parametrize(("module", "argv"), _COMMAND_ARGV)
+def test_every_command_that_connects_takes_a_username(module: Any, argv: list[str]) -> None:
+    args = build_parser().parse_args([argv[0], "--host", "plc", "--username", _USER, *argv[1:]])
+    assert args.username == _USER
+
+
+def test_parser_has_no_username_by_default(fake_client: _FakeClient) -> None:
+    assert build_parser().parse_args(["state", "--host", "plc"]).username is None
+    assert main(["state", "--host", "plc"]) == 0
+    assert fake_client.connect_kwargs["username"] == ""
+
+
+def test_cli_username_option_is_passed_through(fake_client: _FakeClient, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["state", "--host", "plc", "--tls", "--username", _USER, "--password", _SECRET]) == 0
+    assert fake_client.connect_kwargs["username"] == _USER
+    assert fake_client.connect_kwargs["password"] == _SECRET
+    captured = capsys.readouterr()
+    assert _SECRET not in captured.out + captured.err
+
+
+def test_cli_username_from_the_environment(fake_client: _FakeClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("S7COMMPLUS_USERNAME", _USER)
+    monkeypatch.setenv("S7COMMPLUS_PASSWORD", _SECRET)
+    assert main(["state", "--host", "plc", "--tls"]) == 0
+    assert fake_client.connect_kwargs["username"] == _USER
+    assert fake_client.connect_kwargs["password"] == _SECRET
+
+
+def test_cli_username_option_overrides_the_environment(fake_client: _FakeClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("S7COMMPLUS_USERNAME", "from-env")
+    monkeypatch.setenv("S7COMMPLUS_PASSWORD", _SECRET)
+    assert main(["state", "--host", "plc", "--tls", "--username", _USER]) == 0
+    assert fake_client.connect_kwargs["username"] == _USER
+    # An empty --username clears the variable: the access-level password alone.
+    assert main(["state", "--host", "plc", "--tls", "--username", ""]) == 0
+    assert fake_client.connect_kwargs["username"] == ""
+
+
+def test_cli_username_without_a_password_prompts_on_a_terminal(
+    fake_client: _FakeClient, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prompts: list[str] = []
+
+    def fake_getpass(prompt: str = "Password: ", stream: Any = None) -> str:
+        prompts.append(prompt)
+        return _SECRET
+
+    _tty(monkeypatch, True)
+    monkeypatch.setattr("s7commplus.cli._common.getpass.getpass", fake_getpass)
+    assert main(["state", "--host", "plc", "--tls", "--username", _USER]) == 0
+    assert prompts == ["PLC password: "]
+    assert fake_client.connect_kwargs["password"] == _SECRET
+    captured = capsys.readouterr()
+    assert _SECRET not in captured.out + captured.err
+
+
+def test_cli_username_with_a_password_does_not_prompt(fake_client: _FakeClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_prompt(prompt: str = "Password: ", stream: Any = None) -> str:
+        raise AssertionError("a password was given, so there is nothing to ask")
+
+    _tty(monkeypatch, True)
+    monkeypatch.setattr("s7commplus.cli._common.getpass.getpass", no_prompt)
+    monkeypatch.setenv("S7COMMPLUS_PASSWORD", _SECRET)
+    assert main(["state", "--host", "plc", "--tls", "--username", _USER]) == 0
+
+
+@pytest.mark.parametrize("prompt_answer", [None, ""])
+def test_cli_username_without_a_password_is_a_usage_error(
+    fake_client: _FakeClient, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], prompt_answer: str | None
+) -> None:
+    if prompt_answer is None:
+        _tty(monkeypatch, False)  # no terminal: nothing to prompt on
+    else:
+        _tty(monkeypatch, True)
+        monkeypatch.setattr("s7commplus.cli._common.getpass.getpass", lambda prompt="", stream=None: prompt_answer)
+    assert main(["state", "--host", "plc", "--tls", "--username", _USER]) == 2
+    assert "password" in capsys.readouterr().err
+    assert not fake_client.connected
+
+
+def test_cli_username_with_an_empty_password_option_is_a_usage_error(
+    fake_client: _FakeClient, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["state", "--host", "plc", "--tls", "--username", _USER, "--password", ""]) == 2
+    assert not fake_client.connected
+
+
+def test_cli_username_needs_tls(fake_client: _FakeClient, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["state", "--host", "plc", "--username", _USER, "--password", _SECRET]) == 2
+    assert "needs TLS" in capsys.readouterr().err
+    assert not fake_client.connected
+
+
+@pytest.fixture()
+def umac_emulator() -> Generator[tuple[int, str], None, None]:
+    """A TLS emulator of a PLC with local user management: user ``op-user``, protection level 3."""
+    cert_path, key_path = _generate_self_signed_cert()
+    srv = S7CommPlusServer(
+        protocol_version=ProtocolVersion.V2,
+        device_string="1;6ES7 512-1DK01-0AB0 ;V3.1",
+        protection_level=3,
+        password=_SECRET,
+        username=_USER,
+    )
+    srv.register_raw_db(1, bytearray(range(16)))
+    srv.start(port=0, use_tls=True, tls_cert=cert_path, tls_key=key_path)
+    time.sleep(0.1)
+    yield srv.port, cert_path
+    srv.stop()
+    os.unlink(cert_path)
+    os.unlink(key_path)
+
+
+@pytest.mark.parametrize(
+    ("username", "password", "code"), [(_USER, _SECRET, 0), ("other", _SECRET, 1), (_USER, "not-the-Pa55", 1)]
+)
+def test_cli_username_end_to_end(
+    umac_emulator: tuple[int, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    username: str,
+    password: str,
+    code: int,
+) -> None:
+    port, cert_path = umac_emulator
+    monkeypatch.setenv("S7COMMPLUS_PASSWORD", password)
+    monkeypatch.delenv("S7COMMPLUS_USERNAME", raising=False)
+    argv = ["db-read", "--host", "127.0.0.1", "--port", str(port), "--tls-ca", cert_path, "--username", username, "1", "2", "4"]
+    assert main(argv) == code
+    captured = capsys.readouterr()
+    if code == 0:
+        assert captured.out.strip() == "02030405"
+    else:
+        assert "error:" in captured.err
+    assert password not in captured.out + captured.err

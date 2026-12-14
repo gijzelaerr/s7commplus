@@ -70,6 +70,7 @@ from .connection import (
     SessionKeyCandidateRejectedError,
     _build_set_operating_state_payload,
     _check_certificate_pin,
+    _check_username,
     _check_plaintext_fallback,
     _check_timeout,
     _resolve_use_tls,
@@ -865,6 +866,7 @@ class S7CommPlusClient(_ClientMethods):
         legacy_session_key_refresh_interval: Optional[float] = 25 * 60.0,
         *,
         tls_cert_fingerprint: Optional[str] = None,
+        username: str = "",
         timeout: float = 5.0,
         request_timeout: Optional[float] = None,
         explore_timeout: Optional[float] = 30.0,
@@ -893,6 +895,12 @@ class S7CommPlusClient(_ClientMethods):
                 instead of ``tls_ca`` for a self-signed PLC certificate. Requires
                 ``use_tls=True``: a pin is never used on a plaintext connection.
             password: PLC password for legitimation (V2+ with TLS)
+            username: User name of a login in the PLC's local user management
+                (UMAC), sent with ``password`` in the new legitimation exchange;
+                empty (default) for the access-level password. Needs
+                ``password`` and TLS; a PLC that only knows the legacy exchange
+                refuses it with ``S7ConnectionError``. Kept for :meth:`reconnect`
+                as the password is.
             allow_legacy_key_fallback: Try known same-family public keys on
                 fresh sessions when a legacy PLC omits its key id.
             legacy_session_key_refresh_interval: Seconds between legacy
@@ -937,6 +945,7 @@ class S7CommPlusClient(_ClientMethods):
         if legacy_s7_1500 and tls_first:
             raise ValueError("legacy_s7_1500 requires use_tls=False")
         _check_certificate_pin(tls_cert_fingerprint, tls_first)  # validate early
+        _check_username(username, password, tls_first)
         remote_tsap_for_connection_type(connection_type)  # validate early
         _check_timeout("timeout", timeout, optional=False)
         _check_timeout("request_timeout", request_timeout)
@@ -953,7 +962,7 @@ class S7CommPlusClient(_ClientMethods):
             "tls_ca": tls_ca,
             "tls_cert_fingerprint": tls_cert_fingerprint,
             "password": password,
-            "username": "",
+            "username": username,
             "allow_legacy_key_fallback": allow_legacy_key_fallback,
             "legacy_session_key_refresh_interval": legacy_session_key_refresh_interval,
             "timeout": timeout,
@@ -1125,8 +1134,8 @@ class S7CommPlusClient(_ClientMethods):
     def reconnect(self) -> None:
         """Re-establish the connection with the parameters from the last connect().
 
-        The new session is legitimated with the password given to ``connect()``.
-        Data subscriptions that were live are remembered so :meth:`resubscribe`
+        The new session is legitimated with the password (and user name) given
+        to ``connect()``. Data subscriptions that were live are remembered so :meth:`resubscribe`
         can recreate them; alarm subscriptions must be created again, and
         notifications from the gap are not replayed. A failed attempt keeps the
         parameters, so ``reconnect()`` can be repeated once the PLC is back.

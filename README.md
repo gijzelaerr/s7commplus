@@ -87,7 +87,12 @@ Installing the package also installs a `s7commplus` command-line tool:
 ```console
 s7commplus browse --host 192.168.1.10
 s7commplus read --host 192.168.1.10 DB1.Motor.Speed
+s7commplus read --host 192.168.1.10 --tls --username operator DB1.Motor.Speed  # prompts for the password
 ```
+
+A PLC with local user management (UMAC) takes a user login:
+`connect(..., use_tls=True, password=..., username="operator")` on both
+clients, or `--username`/`S7COMMPLUS_USERNAME` on the command line.
 
 See the command-line interface guide in the documentation.
 

@@ -142,7 +142,8 @@ async with AsyncClient() as client:
 ```
 
 TLS connections use the `use_tls`, `tls_cert`, `tls_key`, and `tls_ca`
-arguments to `connect()`. Both clients also accept `password` there, which V1
+arguments to `connect()`. Both clients also accept `password` (and, for a
+UMAC user login over TLS, `username`) there, which V1
 SessionKey sessions use for their post-handshake legitimation and TLS sessions
 pass to `authenticate()`; that method can also be called after connecting.
 V1 SessionKey support in the async client was validated on a real S7-1215C and on

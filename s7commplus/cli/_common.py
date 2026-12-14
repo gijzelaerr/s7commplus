@@ -25,6 +25,7 @@ from ..client import S7CommPlusClient as Client
 from ..connection import _parse_certificate_fingerprint
 
 PASSWORD_ENV = "S7COMMPLUS_PASSWORD"
+USERNAME_ENV = "S7COMMPLUS_USERNAME"
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -50,6 +51,10 @@ password:
   or typed at the prompt --ask-password shows, which does not echo it.
   --password VALUE also works, but other users can see it in the process
   list and it stays in the shell history.
+  For a user of the PLC's local user management, give the user name with
+  --username NAME or the {USERNAME_ENV} environment variable (TLS only).
+  With a user name and no password, the command prompts for the password
+  when it runs on a terminal.
 """
 
 EXIT_STATUS_HELP = """\
@@ -186,6 +191,11 @@ def add_connection_options(parser: argparse.ArgumentParser) -> None:
         metavar="VALUE",
         help=f"PLC password; visible in the process list and shell history, prefer {PASSWORD_ENV} or --ask-password",
     )
+    group.add_argument(
+        "--username",
+        metavar="NAME",
+        help=f"log in as this user of the PLC's local user management (needs TLS and a password; default: {USERNAME_ENV})",
+    )
     parser.set_defaults(connection_options=True)
     parser.epilog = f"{PASSWORD_HELP}\n{parser.epilog}" if parser.epilog else PASSWORD_HELP
 
@@ -208,22 +218,49 @@ def uses_tls(args: argparse.Namespace) -> bool:
     return bool(args.tls or args.tls_ca or args.tls_cert or args.tls_key or args.tls_cert_fingerprint)
 
 
-def resolve_password(args: argparse.Namespace) -> Optional[str]:
-    """The PLC password: ``--password``, else the ``--ask-password`` prompt, else the environment."""
+def _prompt_password(option: str) -> Optional[str]:
+    """Ask for the PLC password without echoing it; ``option`` names what asked, for the error."""
+    try:
+        return getpass.getpass("PLC password: ") or None
+    except EOFError:
+        raise UsageError(f"{option}: no password entered") from None
+
+
+def resolve_username(args: argparse.Namespace) -> str:
+    """The user name to log in with: ``--username``, else the environment, else ``""`` (none)."""
+    if args.username is not None:
+        return str(args.username)
+    return os.environ.get(USERNAME_ENV, "")
+
+
+def resolve_password(args: argparse.Namespace, username: str = "") -> Optional[str]:
+    """The PLC password: ``--password``, else the ``--ask-password`` prompt, else the environment.
+
+    With a ``username`` and none of these, the password is asked for at the
+    prompt when stdin is a terminal; otherwise that is a usage error, as a user
+    login needs a password.
+    """
     if args.password is not None:
         return str(args.password)
     if args.ask_password:
-        try:
-            return getpass.getpass("PLC password: ") or None
-        except EOFError:
-            raise UsageError("--ask-password: no password entered") from None
-    return os.environ.get(PASSWORD_ENV) or None
+        return _prompt_password("--ask-password")
+    password = os.environ.get(PASSWORD_ENV) or None
+    if password is None and username:
+        if not sys.stdin.isatty():
+            raise UsageError(f"--username/{USERNAME_ENV} needs a password: use {PASSWORD_ENV}, --ask-password or --password")
+        return _prompt_password(f"--username/{USERNAME_ENV}")
+    return password
 
 
 def open_client(args: argparse.Namespace) -> Client:
     """Connect a client with the connection options in ``args``, asking for the password if needed."""
-    password = resolve_password(args)
     use_tls = uses_tls(args)
+    username = resolve_username(args)
+    if username and not use_tls:
+        raise UsageError(f"--username/{USERNAME_ENV} needs TLS: add --tls, --pin or --tls-ca")
+    password = resolve_password(args, username)
+    if username and not password:
+        raise UsageError(f"--username/{USERNAME_ENV}: a user login needs a password, and none was given")
     client = Client()
     client.connect(
         args.host,
@@ -234,6 +271,7 @@ def open_client(args: argparse.Namespace) -> Client:
         tls_key=args.tls_key,
         tls_cert_fingerprint=args.tls_cert_fingerprint,
         password=password,
+        username=username,
     )
     if use_tls:
         fingerprint = client.peer_certificate_fingerprint()

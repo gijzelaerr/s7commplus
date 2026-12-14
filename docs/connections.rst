@@ -276,7 +276,29 @@ The synchronous client accepts the PLC password during connection:
            password="secret",
        )
 
-The asyncio client separates connection from authentication:
+A PLC with local user management (UMAC) takes a user name as well. Both
+clients accept it as ``username`` (keyword-only):
+
+.. code-block:: python
+
+   client.connect(
+       "192.168.1.10",
+       use_tls=True,
+       tls_cert_fingerprint="3f1a...c09e",
+       password="secret",
+       username="operator",
+   )
+
+A user login uses the new exchange, so ``username`` needs ``password`` and
+``use_tls`` (``ValueError`` before anything is sent otherwise), and a PLC whose
+firmware only knows the legacy exchange, which has no place for a user name,
+raises :class:`~s7commplus.error.S7ConnectionError` instead of sending the
+password alone. A wrong user or a wrong password raises
+:class:`~s7commplus.error.S7AuthenticationError`. ``use_tls="auto"`` never falls
+back to plaintext with a user name. Hardware: a CPU 1211C FW V4.7.4 with local
+user management dropped from protection level 4 to 1 after such a login.
+
+The asyncio client can also connect first and authenticate afterwards:
 
 .. code-block:: python
 
@@ -312,8 +334,8 @@ parameters of the last ``connect()``:
 
    client.reconnect()
 
-The new session is legitimated with the password given to ``connect()``; a
-successful ``authenticate()`` replaces that password and adds its username,
+The new session is legitimated with the password and username given to
+``connect()``; a successful ``authenticate()`` replaces both,
 while a refused one changes nothing. ``connection_generation``
 counts the reconnects, so a caller can tell that the session was rebuilt. A
 failed attempt keeps the parameters, so ``reconnect()`` can be called again

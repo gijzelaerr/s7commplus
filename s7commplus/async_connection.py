@@ -415,7 +415,7 @@ class S7CommPlusAsyncConnection(SessionCore):
         """Legitimate the session with ``password``; see :meth:`S7CommPlusAsyncClient.authenticate`."""
         if not self._connected:
             raise S7NotConnectedError("Not connected")
-        plan = self._plan_legitimation(password)
+        plan = self._plan_legitimation(password, username)
         if plan is None:
             return
         mode, level_before = plan
