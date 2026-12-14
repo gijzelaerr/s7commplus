@@ -10,7 +10,6 @@ session CreateObject reply from a CPU 1215C capture; the rest follows the client
 import asyncio
 import os
 import struct
-import time
 from collections.abc import Generator
 from typing import Any
 
@@ -216,9 +215,10 @@ def test_stop_with_an_active_subscription_closes_the_session(plain_server: S7Com
         client.connect("127.0.0.1", port=server.port)
         subscription_id = client.create_subscription([SubscriptionItem.from_tag(COUNT)], cycle_ms=20)
         client.receive_subscription_notification(subscription_id, timeout=WAIT)
-        started = time.monotonic()
+        handlers = list(server._client_threads)
         server.stop()
-        assert time.monotonic() - started < 2.0
+        # The handler leaves its sampling wait and closes the session: stop() did not just time out on it.
+        assert handlers and not any(thread.is_alive() for thread in handlers)
         db.write(0, b"\x00\x01")  # no session left to notify; must not raise or block
         with pytest.raises(S7Error):
             client.receive_subscription_notification(subscription_id, timeout=WAIT)

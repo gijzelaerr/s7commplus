@@ -2731,7 +2731,7 @@ _V2_REPLY_FILL = 4
 
 #: SessionKey replies that key family 00 ends with the IntegrityId and four zero bytes
 #: (see `S7CommPlusServer._keyed_response`). Not the legitimation, captured on family 01
-#: only, nor CreateObject, DeleteObject or EXPLORE.
+#: only, nor DeleteObject or EXPLORE. A subscription CreateObject has its own branch there.
 _FAMILY_00_FILLED_REPLIES = frozenset(
     {
         FunctionCode.GET_MULTI_VARIABLES,

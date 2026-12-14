@@ -124,8 +124,9 @@ document, or ``None`` to leave it out). The work memory is the data size.
 Data subscriptions
 ------------------
 
-The emulator serves data subscriptions on every session kind: plain V1, V2 over
-TLS and V1 SessionKey sessions. ``create_subscription``, receiving notifications,
+The emulator serves data subscriptions on plain V1 sessions, V2 sessions over
+TLS and V1 SessionKey sessions with an S7-1500 or S7-1200 key (families 00 and
+01; not PLCSIM's family 03). ``create_subscription``, receiving notifications,
 the credit the clients grant, and ``delete_subscription`` work against it as
 against a PLC:
 
