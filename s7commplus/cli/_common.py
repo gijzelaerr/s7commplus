@@ -119,6 +119,17 @@ def int_in_range(what: str, low: int, high: int) -> Callable[[str], int]:
     return parse
 
 
+def parse_timeout(text: str) -> float:
+    """An argparse ``type`` accepting a positive number of seconds, at most one hour."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number of seconds: {text!r}") from None
+    if not 0 < value <= 3600:
+        raise argparse.ArgumentTypeError(f"timeout must be more than 0 and at most 3600 seconds, got {text}")
+    return value
+
+
 #: argparse ``type`` functions for a DB number and a byte offset in a DB.
 parse_db_number = int_in_range("DB", 1, 0xFFFF)
 parse_db_start = int_in_range("START", 0, 0xFFFFFFFF)
@@ -165,6 +176,13 @@ def add_connection_options(parser: argparse.ArgumentParser) -> None:
     group = parser.add_argument_group("connection")
     group.add_argument("--host", required=True, help="PLC IP address or hostname")
     group.add_argument("--port", type=int_in_range("port", 1, 65535), default=102, help="TCP port (default: 102)")
+    group.add_argument(
+        "--timeout",
+        type=parse_timeout,
+        default=5.0,
+        metavar="SECONDS",
+        help="seconds for the TCP, TLS and session setup together (default: 5; raise it on slow links)",
+    )
     group.add_argument(
         "--tls",
         action="store_true",
@@ -272,6 +290,7 @@ def open_client(args: argparse.Namespace) -> Client:
         tls_cert_fingerprint=args.tls_cert_fingerprint,
         password=password,
         username=username,
+        timeout=args.timeout,
     )
     if use_tls:
         fingerprint = client.peer_certificate_fingerprint()
