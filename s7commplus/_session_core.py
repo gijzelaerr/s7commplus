@@ -1132,10 +1132,10 @@ class SessionCore:
         return _build_set_variable_payload(self._session_id, LegitimationId.LEGITIMATE, value)
 
     def _legitimation_sent(self, mode: LegitimationType) -> None:
-        """Follow the PLC's key roll after a new-style response was sent."""
+        """Follow the PLC's key roll after a new-style response was sent, whether it was accepted or refused."""
         if mode is LegitimationType.NEW and self._oms_secret is not None:
-            # The PLC rolls the key after every attempt; mirror it so a second
-            # legitimation on the same session encrypts with the same key.
+            # The PLC rolls the key after every attempt, right or wrong; mirror it so
+            # a later legitimation on the same session encrypts with the same key.
             self._oms_secret = derive_legitimation_key(self._oms_secret)
 
     def _protection_level_payload(self) -> bytes:

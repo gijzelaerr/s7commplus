@@ -420,11 +420,14 @@ class S7CommPlusAsyncConnection(SessionCore):
             return
         mode, level_before = plan
         reply = self._legitimation_reply(mode, await self._get_legitimation_challenge(), password, username)
-        if mode is LegitimationType.LEGACY:
-            await self._send_legitimation_legacy(reply)
-        else:
-            await self._send_legitimation_new(reply)
-        self._legitimation_sent(mode)
+        try:
+            if mode is LegitimationType.LEGACY:
+                await self._send_legitimation_legacy(reply)
+            else:
+                await self._send_legitimation_new(reply)
+        finally:
+            # The PLC rolls the key for a refused answer too, so roll it on every outcome.
+            self._legitimation_sent(mode)
         # Renewing the protection level is what verifies the outcome.
         self._protection_level = await self._get_effective_protection_level()
         self._check_legitimation_outcome(level_before)

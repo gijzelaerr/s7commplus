@@ -162,17 +162,28 @@ class TestNew:
             assert client.protection_level == AccessLevel.NONE
 
     def test_wrong_password(self, certificate: tuple[str, str]) -> None:
-        """Refused with the security subsystem's ACCESS_DENIED; the level stays.
-
-        No retry on the same session: the emulator rolls the OMS key with every
-        attempt, as the reference driver does, while the client rolls it only after
-        an accepted answer, so a retry after a refusal would not match.
-        """
+        """Refused with the security subsystem's ACCESS_DENIED; the level stays."""
         options = dict(device_string=NEW_DEVICE, protection_level=AccessLevel.HMI_ACCESS, password="secret", username="admin")
         with emulator(certificate, **options) as server, connected(server, certificate) as client:
             with pytest.raises(S7AuthenticationError, match="0x80008318FFFFFF9C"):
                 client.authenticate("wrong", "admin")
             assert client.protection_level == AccessLevel.HMI_ACCESS
+
+    @pytest.mark.parametrize("username", ["", "admin"])
+    def test_right_password_after_a_refused_one(self, certificate: tuple[str, str], username: str) -> None:
+        """The PLC rolls the OMS key for a refused answer too, so the client must roll it as well.
+
+        Before the fix the client rolled it only after an accepted answer, and the
+        right password on the same session was then refused as well.
+        """
+        options = dict(device_string=NEW_DEVICE, protection_level=AccessLevel.HMI_ACCESS, password="secret", username=username)
+        with emulator(certificate, **options) as server, connected(server, certificate) as client:
+            for _ in range(2):
+                with pytest.raises(S7AuthenticationError, match="0x80008318FFFFFF9C"):
+                    client.authenticate("wrong", username)
+            client.authenticate("secret", username)
+            assert client.protection_level == AccessLevel.NONE
+            assert client.db_read(1, 2, 4) == bytes([2, 3, 4, 5])
 
     def test_wrong_user_is_refused(self, certificate: tuple[str, str]) -> None:
         options = dict(device_string=NEW_DEVICE, protection_level=AccessLevel.HMI_ACCESS, password="secret", username="admin")
@@ -180,6 +191,20 @@ class TestNew:
             with pytest.raises(S7AuthenticationError):
                 client.authenticate("secret", "operator")
             assert client.protection_level == AccessLevel.HMI_ACCESS
+
+    @pytest.mark.asyncio
+    async def test_async_right_password_after_a_refused_one(self, certificate: tuple[str, str]) -> None:
+        options = dict(device_string=NEW_DEVICE, protection_level=AccessLevel.HMI_ACCESS, password="secret")
+        with emulator(certificate, **options) as server:
+            client = S7CommPlusAsyncClient()
+            await client.connect("127.0.0.1", port=server.port, use_tls=True, tls_ca=certificate[0])
+            try:
+                with pytest.raises(S7AuthenticationError, match="0x80008318FFFFFF9C"):
+                    await client.authenticate("wrong")
+                await client.authenticate("secret")
+                assert client.protection_level == AccessLevel.NONE
+            finally:
+                await client.disconnect()
 
     @pytest.mark.asyncio
     async def test_async_client(self, certificate: tuple[str, str]) -> None:
