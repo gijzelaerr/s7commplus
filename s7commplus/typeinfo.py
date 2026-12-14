@@ -478,7 +478,11 @@ class VartypeListElement:
 
     @property
     def attribute_bitoffset(self) -> int:
-        """Optimized bit offset carried in the low 3 bits of AttributeFlags."""
+        """A struct member's (POffsetInfoType 1) bit offset, from the low 3 bits of AttributeFlags.
+
+        For a top-level member (POffsetInfoType 8) these bits are not a bit offset; read the
+        BitoffsetinfoFlags instead.
+        """
         return self.attribute_flags & 0x07
 
     @property
@@ -999,8 +1003,10 @@ def _walk(
         info.nonopt_address = nonopt_off + node.vte.offset_info.nonopt_addr
 
     if node.softdatatype == Softdatatype.BOOL and vte is not None:
-        info.opt_bitoffset = vte.attribute_bitoffset
-        info.nonopt_bitoffset = vte.nonopt_bitoffset if vte.classic else vte.attribute_bitoffset
+        # A top-level member (POffsetInfoType 8) keeps both bits in the BitoffsetinfoFlags (S7-1500, FW V2.9).
+        top_level = vte.offsetinfotype == 8
+        info.opt_bitoffset = vte.opt_bitoffset if top_level else vte.attribute_bitoffset
+        info.nonopt_bitoffset = vte.nonopt_bitoffset if top_level or vte.classic else vte.attribute_bitoffset
     elif node.softdatatype == Softdatatype.BBOOL and vte is not None:
         info.opt_bitoffset = vte.opt_bitoffset
     # Only Bool array elements carry a standard-access bit (seen on one S7-1500, FW V2.9; other array types unconfirmed).
