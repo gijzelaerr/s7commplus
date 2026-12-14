@@ -160,6 +160,20 @@ class TestSubscriptionNotification:
         assert notification.errors == {9: 0x13}
         assert notification.trailing_data == b"\xaa"
 
+    @pytest.mark.parametrize("flags", [0x10, 0x20, 0x40])
+    def test_blob_array_is_not_read_as_a_scalar_blob(self, flags: int) -> None:
+        # An empty array or sparse array of BLOBs starts like a scalar BLOB with root id 0
+        # (found by the lean-s7commplus differential fuzzer); its own layout is read.
+        data = bytearray([Opcode.NOTIFICATION]) + struct.pack(">IHHH", 0x70400025, 4, 0, 0) + bytes([3, 9, 1])
+        data += b"\x92" + struct.pack(">I", 2) + bytes([flags, DataType.BLOB, 0x00])
+        data += b"\x92" + struct.pack(">I", 3) + bytes([0, DataType.USINT, 0x2A])
+        data += b"\x00"
+        frame = encode_header(ProtocolVersion.V2, len(data)) + data + b"\x72\x02\x00\x00"
+
+        notification = parse_subscription_notification(frame)
+
+        assert notification.values == {2: b"", 3: b"\x2a"}
+
     def test_rejects_response_frame(self) -> None:
         with pytest.raises(ValueError, match="notification"):
             parse_subscription_notification(_response_frame(FunctionCode.GET_VARIABLE, 1, b"\x00"))
