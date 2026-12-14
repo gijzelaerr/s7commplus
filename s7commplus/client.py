@@ -640,6 +640,7 @@ class _ClientMethods:
     _symbol_catalog: Optional[SymbolCatalog]
     _block_layout_signature: Optional[Any]
     _type_info_times: dict[Any, Any]
+    _silent_type_infos: set[int]
     _generation: int
     _subscriptions: SubscriptionRegistry
     _auto_reconnect: bool
@@ -654,6 +655,7 @@ class _ClientMethods:
         self._symbol_catalog = None
         self._block_layout_signature = None
         self._type_info_times = {}
+        self._silent_type_infos = set()
 
     def _plan_requests(self, items: Sequence[_T], build_payload: Callable[[list[_T]], bytes]) -> list[tuple[list[_T], bytes]]:
         """Split a batch into the requests it needs, in order, with their payloads."""
@@ -739,6 +741,8 @@ class S7CommPlusClient(_ClientMethods):
         # of each data block whose time the PLC reported.
         self._block_layout_signature: Optional[list[tuple[str, int, int]]] = None
         self._type_info_times: dict[int, bytes] = {}
+        # Type-info RIDs whose time the browse reported but the filtered EXPLORE never returns.
+        self._silent_type_infos: set[int] = set()
         # Opt-in: an unknown tag name, or a failed item in read_tags(), runs that
         # check (once per call, at most every _AUTO_REFRESH_MIN_INTERVAL seconds)
         # and, if the program changed, resolves and reads again. Writes that reached
@@ -1491,6 +1495,9 @@ class S7CommPlusClient(_ClientMethods):
         """Browse the PLC and replace the cached symbolic tag catalog."""
         variables, signature, times = self._browse_layout()
         self._symbol_catalog = SymbolCatalog.from_browse(variables)
+        # A type-info object that did not answer the filtered EXPLORE stays checked by
+        # block list only; recording it again would rebrowse the catalog on every check.
+        times = {ti_rid: time for ti_rid, time in times.items() if ti_rid not in self._silent_type_infos}
         self._block_layout_signature, self._type_info_times = signature, times
         return self._symbol_catalog
 
@@ -1533,7 +1540,9 @@ class S7CommPlusClient(_ClientMethods):
                 self.refresh_tag_catalog()
                 if current is None and self._type_info_times.get(ti_rid) == seen:
                     # Still there, unchanged: the PLC does not answer the filtered EXPLORE
-                    # for it. Check that block by its list entry only, not rebrowse every time.
+                    # for it. Check that block by its list entry only, not rebrowse every
+                    # time; later catalog refreshes leave it out as well.
+                    self._silent_type_infos.add(ti_rid)
                     del self._type_info_times[ti_rid]
                 return True
         return False

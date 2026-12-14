@@ -235,6 +235,49 @@ def test_type_info_that_never_answers_the_check_is_refreshed_once() -> None:
     client._read_type_info_time.assert_called_once_with(TI_RID)
 
 
+def test_type_infos_that_never_answer_stay_left_out_after_later_refreshes() -> None:
+    # Two blocks whose times the browse reports but the filtered EXPLORE never returns. Each
+    # refresh browses both again; the one already found silent must not come back, or every
+    # check rebrowses the catalog.
+    both = {TI_RID: _time(5), TI_RID + 1: _time(5)}
+    client = _catalog_client(*(_layout(both) for _ in range(4)))
+    client._read_type_info_time = MagicMock(return_value=None)  # type: ignore[method-assign]
+
+    results = [client.refresh_caches_if_program_changed() for _ in range(4)]
+
+    assert results == [True, True, False, False]
+    assert client._type_info_times == {}
+    assert client._browse_layout.call_count == 3
+    assert [call.args[0] for call in client._read_type_info_time.call_args_list] == [TI_RID, TI_RID + 1]
+
+
+def test_invalidating_the_catalog_forgets_the_silent_type_infos() -> None:
+    client = _catalog_client(_layout({TI_RID: _time(5)}), _layout({TI_RID: _time(5)}))
+    client._read_type_info_time = MagicMock(return_value=None)  # type: ignore[method-assign]
+    assert client.refresh_caches_if_program_changed() is True
+    assert client._silent_type_infos == {TI_RID}
+
+    client.invalidate_tag_catalog()
+
+    assert client._silent_type_infos == set()
+
+
+@pytest.mark.asyncio
+async def test_async_type_infos_that_never_answer_stay_left_out_after_later_refreshes() -> None:
+    both = {TI_RID: _time(5), TI_RID + 1: _time(5)}
+    client = S7CommPlusAsyncClient()
+    client._connection._connected = True
+    client.list_datablocks = AsyncMock(return_value=BLOCKS)  # type: ignore[method-assign]
+    client._browse_layout = AsyncMock(side_effect=[_layout(both) for _ in range(4)])  # type: ignore[method-assign]
+    client._read_type_info_time = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    await client.refresh_tag_catalog()
+
+    results = [await client.refresh_caches_if_program_changed() for _ in range(4)]
+
+    assert results == [True, True, False, False]
+    assert client._browse_layout.await_count == 3
+
+
 def test_unreported_modification_time_is_not_checked() -> None:
     client = _catalog_client(_layout({}))
     client._read_type_info_time = MagicMock(return_value=None)  # type: ignore[method-assign]
