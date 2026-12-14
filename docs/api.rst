@@ -17,6 +17,9 @@ Clients
 .. autoclass:: s7commplus.BlockProperties
    :members: language_name
 
+.. autoclass:: s7commplus.DataBlockKind
+   :members:
+
 .. autoclass:: s7commplus.OperatingStateChange
    :members:
 

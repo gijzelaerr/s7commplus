@@ -62,7 +62,8 @@ from .client import (
     _build_area_write_payload,
     _build_explore_payload_v3,
     _build_explore_request,
-    _datablock_rid,
+    _block_rid,
+    _check_block,
     _build_multi_symbolic_write_payload,
     _build_multi_symbolic_read_payload,
     _build_read_payload,
@@ -1805,29 +1806,36 @@ class S7CommPlusAsyncClient(_ClientMethods):
         # parsing a large program takes over 100 ms, so it runs off the event loop
         return await asyncio.to_thread(collect_comments, payload, max_comments=max_comments, max_depth=max_depth)
 
-    async def block_properties(self, block: str | int) -> BlockProperties:
-        """Read the properties TIA Portal shows for a data block: sizes, times, title, comment and header.
+    async def block_properties(self, block: str | int, block_type: str = "DB") -> BlockProperties:
+        """Read the properties TIA Portal shows for a block: sizes, times, title, comment and header.
 
-        .. warning:: This method is **experimental** and may change. Verified on three S7-1500
-           (FW V1.8 without TLS, FW V2.9 and FW V3.0 over TLS) for data blocks only.
+        .. warning:: This method is **experimental** and may change. Verified on S7-1500 only:
+           data blocks on FW V1.8 without TLS, FW V2.9 and FW V3.0 over TLS; FBs, FCs and a
+           program-cycle OB on FW V1.8 without TLS and FW V2.9 over TLS.
 
         See `S7CommPlusClient.block_properties`.
+
+        Args:
+            block: The block's name, or its number.
+            block_type: ``"DB"`` (the default), ``"FB"``, ``"FC"`` or ``"OB"``.
 
         Raises:
             NotImplementedError: On a V1 SessionKey session other than the S7-1500 profile
                 (``legacy_s7_1500``), whose EXPLORE carries no attribute list.
             TypeError: If `block` is neither a name nor a number.
-            ValueError: If the number is not 1 to 65535, or the reply is truncated or malformed.
-            KeyError: If no data block has that name.
+            ValueError: If `block_type` is not one of those, the number is not 1 to 65535, or the
+                reply is truncated or malformed.
+            KeyError: If no block of that type has that name, or no FB, FC or OB has that number.
             S7ReturnValueError: If the PLC answers with a non-zero ReturnValue, e.g. for a DB that does not exist.
         """
         connection = self._require_connected()
         if connection._session_key is not None and not connection.legacy_s7_1500:
             raise NotImplementedError("block_properties() is not supported on V1 SessionKey sessions")
-        if isinstance(block, str):
-            rid = _datablock_rid(block, await self.list_datablocks())
+        _check_block(block, block_type)
+        if block_type == "DB":
+            rid = _block_rid(block, block_type, await self.list_datablocks() if isinstance(block, str) else ())
         else:
-            rid = _datablock_rid(block, ())
+            rid = _block_rid(block, block_type, await self.program_objects())
         payload = _build_explore_request(rid, list(BLOCK_PROPERTY_ATTRIBUTES))
         response = await connection.send_request(FunctionCode.EXPLORE, payload, integrity_tail=5, reassemble=True)
         parse_or_raise_for_return_value(response, f"Block properties of 0x{rid:08X}")

@@ -1,6 +1,6 @@
-"""The properties TIA Portal shows for a data block, decoded from an EXPLORE of the block, without I/O.
+"""The properties TIA Portal shows for a block, decoded from an EXPLORE of the block, without I/O.
 
-An EXPLORE of a data block's own RID (``0x8A0E0000 | number``) that asks for the
+An EXPLORE of a block's own RID (``0x8A0E0000 | number`` for a data block) that asks for the
 attributes in `BLOCK_PROPERTY_ATTRIBUTES` returns the block as the object at the
 top of the reply, with these attributes:
 
@@ -13,7 +13,10 @@ top of the reply, with these attributes:
 - ``Ids.AS_OBJECT_ES_TITLE`` (4287) and ``Ids.AS_OBJECT_ES_COMMENT`` (4288): sparse
   WString arrays, one text per project language, keyed by the language's LCID plus one
 - ``Ids.BLOCK_IDENT_ES`` (2449): a BLOB holding the ``IdentES`` document, compressed against a
-  preset dictionary, whose ``HeaderData`` carries the author, family, user-defined ID and version
+  preset dictionary, whose ``HeaderData`` carries the author, family, user-defined ID and version,
+  and for a data block a ``DatablockType`` element that says what kind of data block it is
+- ``Ids.DB_TYPE_INFO_RID`` (7833): a data block's type info, a RID; function blocks, functions
+  and organization blocks do not send it
 
 Source: replies from S7-1500s on FW V2.9 and FW V3.0 over TLS, compared with
 TIA Portal's block "Properties" dialog. The two title and comment keys seen,
@@ -22,6 +25,28 @@ one. The CPU comment of an S7-1500 FW V2.9 in tests/test_s7_codec.py, key 1034
 with an English text, fits the same rule. Not verified on
 an S7-1200 or on any block other than a DB. An S7-1500 on FW V1.8 without TLS returns the same
 attributes, its title and comment in a single language.
+
+Function blocks, functions and organization blocks answer with the same attributes, except
+7833: seen on a CPU 1512SP F-1 PN FW V1.8.4 (S7CommPlus V1 with SessionKey) and a CPU 1511-1 PN
+FW V2.9.9 (TLS) for an FB and an FC in SCL, STL and FBD and for a program-cycle OB. Their RIDs are
+not ``area | number``: an FB numbered 700 sat in another area than FB 60, so the clients find
+them by name or number in the program first.
+
+How a data block is told apart, from the same two PLCs, every DB of a test program
+(33 global, 2 typed with a UDT, 3 instance DBs):
+
+=========================  =====================================  ===============================
+Kind                       IdentES ``DatablockType``              Attribute 7833
+=========================  =====================================  ===============================
+global                     ``type="SharedDB"``                    ``0x92000000 | its own number``
+instance of an FB          ``type="IDBofFB" oftype="FB"``         ``0x9300xxxx``
+typed with a UDT           ``type="DBOfType" oftype="UDT"``       ``0x91FDxxxx`` or ``0x91FFxxxx``
+=========================  =====================================  ===============================
+
+The ``DatablockType`` element decides, and names the FB or UDT (``ofname``, ``ofnumber``); 7833
+is used only when the document has no such element. Technology object DBs, system DBs and the
+instance DB of a system FB were not seen, so they come out as `DataBlockKind.UNKNOWN`, with
+`BlockProperties.datablock_type` still holding the document's value.
 
 The reply also carries an attribute 8201, a Timestamp about 0.1 s after the last
 load, whose meaning is unknown; it is not decoded.
@@ -34,6 +59,7 @@ import logging
 import struct
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Optional
 
 from .blob_decompressor import iter_preset_streams
@@ -58,7 +84,50 @@ BLOCK_PROPERTY_ATTRIBUTES: tuple[int, ...] = (
     Ids.AS_OBJECT_ES_TITLE,
     Ids.AS_OBJECT_ES_COMMENT,
     Ids.BLOCK_IDENT_ES,
+    Ids.DB_TYPE_INFO_RID,
 )
+
+# The block type of each ClassId seen for a block object.
+_BLOCK_TYPES: dict[int, str] = {
+    Ids.DB_CLASS_RID: "DB",
+    Ids.FB_CLASS_RID: "FB",
+    Ids.FC_CLASS_RID: "FC",
+    Ids.CYCLIC_OB_CLASS_RID: "OB",
+    Ids.PROGRAM_CYCLE_OB_CLASS_RID: "OB",
+}
+
+#: The ClassIds of each block type `S7CommPlusClient.block_properties` can find by name or number.
+BLOCK_TYPE_CLASSES: dict[str, frozenset[int]] = {
+    block_type: frozenset(class_id for class_id, name in _BLOCK_TYPES.items() if name == block_type)
+    for block_type in ("DB", "FB", "FC", "OB")
+}
+
+
+class DataBlockKind(str, Enum):
+    """What kind of data block a block is, as TIA Portal tells them apart.
+
+    Only the kinds seen on a PLC are listed; any other data block is `UNKNOWN`.
+    """
+
+    GLOBAL = "global"
+    """A global data block (TIA's "SharedDB")."""
+    INSTANCE = "instance"
+    """The instance data block of a function block."""
+    UDT = "udt"
+    """A data block typed with a PLC data type (UDT)."""
+    UNKNOWN = "unknown"
+    """A kind not seen before, e.g. a technology object or system data block, or a PLC that did not say."""
+
+    def __str__(self) -> str:
+        return self.value
+
+
+# IdentES DatablockType: (type, oftype) of each kind
+_DATABLOCK_TYPES: dict[tuple[str, Optional[str]], DataBlockKind] = {
+    ("SharedDB", None): DataBlockKind.GLOBAL,
+    ("IDBofFB", "FB"): DataBlockKind.INSTANCE,
+    ("DBOfType", "UDT"): DataBlockKind.UDT,
+}
 
 # Language tags of the Windows LCIDs a TIA project is most likely to use.
 # Source: Microsoft's [MS-LCID] "Windows Language Code Identifier Reference".
@@ -108,7 +177,7 @@ def nanoseconds_to_datetime(nanoseconds: int) -> datetime.datetime:
 
 @dataclass(frozen=True)
 class BlockProperties:
-    """The properties of a data block that TIA Portal shows in its "Properties" dialog.
+    """The properties of a block that TIA Portal shows in its "Properties" dialog.
 
     Returned by `S7CommPlusClient.block_properties`. A field is ``None`` when the PLC did
     not send its attribute, or sent it in a form not seen before. The times are aware
@@ -118,7 +187,7 @@ class BlockProperties:
     Attributes:
         name: Block name, e.g. ``"Data_block_1"``.
         number: Block number, e.g. ``1`` for DB1.
-        language: Programming language code, ``5`` for a DB (see `language_name`).
+        language: Programming language code, ``5`` for a DB, ``4`` for SCL (see `language_name`).
         load_memory: Load memory the block takes, in bytes.
         work_memory: Work memory the block takes, in bytes.
         block_modified: When the block (its code) was last changed.
@@ -132,6 +201,14 @@ class BlockProperties:
         family: Header "Family".
         user_defined_id: Header "User-defined ID" (``Name`` in the PLC's document).
         version: Header "Version", e.g. ``"0.1"``.
+        block_type: ``"DB"``, ``"FB"``, ``"FC"`` or ``"OB"``, from the block object's ClassId;
+            None for a class not seen before.
+        db_kind: For a data block, what kind it is (see `DataBlockKind`); None for other blocks.
+        db_type_name: The FB an instance DB belongs to, or the UDT a DB is typed with, by name.
+        db_type_number: The number of that FB or UDT.
+        datablock_type: The ``type`` of the IdentES ``DatablockType`` element as the PLC sent it,
+            e.g. ``"SharedDB"``, ``"IDBofFB"`` or ``"DBOfType"``; it names a kind `db_kind` does not know.
+        type_info_rid: A data block's type info (attribute 7833), the RID a read of its LID 1 returns.
     """
 
     name: Optional[str] = None
@@ -153,6 +230,12 @@ class BlockProperties:
     interface_modified_ns: Optional[int] = field(default=None, repr=False)
     data_modified_ns: Optional[int] = field(default=None, repr=False)
     last_loaded_ns: Optional[int] = field(default=None, repr=False)
+    block_type: Optional[str] = None
+    db_kind: Optional[DataBlockKind] = None
+    db_type_name: Optional[str] = None
+    db_type_number: Optional[int] = None
+    datablock_type: Optional[str] = None
+    type_info_rid: Optional[int] = None
 
     @property
     def language_name(self) -> Optional[str]:
@@ -165,7 +248,7 @@ _Attributes = dict[int, tuple[int, int, int]]
 
 
 def parse_block_properties(response: bytes, relation_id: int) -> BlockProperties:
-    """Decode the reply to an EXPLORE of a data block's RID that asked for `BLOCK_PROPERTY_ATTRIBUTES`.
+    """Decode the reply to an EXPLORE of a block's RID that asked for `BLOCK_PROPERTY_ATTRIBUTES`.
 
     Only the attributes of the object `relation_id` are read, not those of objects it contains.
 
@@ -179,7 +262,7 @@ def parse_block_properties(response: bytes, relation_id: int) -> BlockProperties
     Raises:
         ValueError: If the reply does not hold the object, or is cut short inside it.
     """
-    attributes = _object_attributes(response, relation_id)
+    class_id, attributes = _object_attributes(response, relation_id)
     times = {
         attribute: _nanoseconds(response, attributes.get(attribute))
         for attribute in (
@@ -189,10 +272,25 @@ def parse_block_properties(response: bytes, relation_id: int) -> BlockProperties
             Ids.BLOCK_LAST_LOADED,
         )
     }
-    header = _ident_es_header(response, attributes.get(Ids.BLOCK_IDENT_ES))
+    ident_es = _ident_es(response, attributes.get(Ids.BLOCK_IDENT_ES))
+    header = _element_attributes(ident_es, "HeaderData")
+    block_type = _BLOCK_TYPES.get(class_id)
+    number = _unsigned(response, attributes.get(Ids.BLOCK_BLOCK_NUMBER))
+    type_info_rid = _rid(response, attributes.get(Ids.DB_TYPE_INFO_RID))
+    db_kind: Optional[DataBlockKind] = None
+    db_type_name: Optional[str] = None
+    db_type_number: Optional[int] = None
+    datablock_type: Optional[str] = None
+    if block_type == "DB":
+        datablock = _element_attributes(ident_es, "DatablockType")
+        datablock_type = datablock.get("type")
+        db_kind = _datablock_kind(datablock, type_info_rid, number)
+        if db_kind in (DataBlockKind.INSTANCE, DataBlockKind.UDT):
+            db_type_name = datablock.get("ofname")
+            db_type_number = _int(datablock.get("ofnumber"))
     return BlockProperties(
         name=_name(response, attributes.get(Ids.OBJECT_VARIABLE_TYPE_NAME)),
-        number=_unsigned(response, attributes.get(Ids.BLOCK_BLOCK_NUMBER)),
+        number=number,
         language=_unsigned(response, attributes.get(Ids.BLOCK_BLOCK_LANGUAGE)),
         load_memory=_unsigned(response, attributes.get(Ids.BLOCK_LOAD_MEMORY)),
         work_memory=_unsigned(response, attributes.get(Ids.BLOCK_WORK_MEMORY)),
@@ -210,11 +308,43 @@ def parse_block_properties(response: bytes, relation_id: int) -> BlockProperties
         interface_modified_ns=times[Ids.BLOCK_INTERFACE_MODIFIED],
         data_modified_ns=times[Ids.BLOCK_DATA_MODIFIED],
         last_loaded_ns=times[Ids.BLOCK_LAST_LOADED],
+        block_type=block_type,
+        db_kind=db_kind,
+        db_type_name=db_type_name,
+        db_type_number=db_type_number,
+        datablock_type=datablock_type,
+        type_info_rid=type_info_rid,
     )
 
 
-def _object_attributes(response: bytes, relation_id: int) -> _Attributes:
-    """Where each attribute of the object `relation_id` starts, skipping the objects it contains.
+def _datablock_kind(datablock: dict[str, str], type_info_rid: Optional[int], number: Optional[int]) -> DataBlockKind:
+    """The kind of a data block from its IdentES ``DatablockType``, or else from its type-info RID."""
+    if "type" in datablock:
+        kind = _DATABLOCK_TYPES.get((datablock["type"], None)) or _DATABLOCK_TYPES.get(
+            (datablock["type"], datablock.get("oftype"))
+        )
+        return kind or DataBlockKind.UNKNOWN
+    if type_info_rid is None:
+        return DataBlockKind.UNKNOWN
+    area = type_info_rid >> 16
+    if area == 0x9200 and number is not None and type_info_rid & 0xFFFF == number:
+        return DataBlockKind.GLOBAL
+    if area == 0x9300:
+        return DataBlockKind.INSTANCE
+    if area in (0x91FD, 0x91FF):
+        return DataBlockKind.UDT
+    return DataBlockKind.UNKNOWN
+
+
+def _int(text: Optional[str]) -> Optional[int]:
+    try:
+        return int(text) if text is not None else None
+    except ValueError:
+        return None
+
+
+def _object_attributes(response: bytes, relation_id: int) -> tuple[int, _Attributes]:
+    """The ClassId of the object `relation_id`, and where each of its attributes starts, skipping the objects it contains.
 
     Raises:
         ValueError: If the reply holds no such object or is cut short inside it.
@@ -230,7 +360,9 @@ def _object_attributes(response: bytes, relation_id: int) -> _Attributes:
     attributes: _Attributes = {}
     try:
         offset = start + 5
-        for _ in range(3):  # ClassId, ClassFlags, AttributeId
+        class_id, consumed = decode_uint32_vlq(response, offset)
+        offset += consumed
+        for _ in range(2):  # ClassFlags, AttributeId
             _, consumed = decode_uint32_vlq(response, offset)
             offset += consumed
         while True:
@@ -238,7 +370,7 @@ def _object_attributes(response: bytes, relation_id: int) -> _Attributes:
                 raise ValueError(f"EXPLORE reply ends inside object 0x{relation_id:08X}")
             tag = response[offset]
             if tag == ElementID.TERMINATING_OBJECT:
-                return attributes
+                return class_id, attributes
             if tag == ElementID.ATTRIBUTE:
                 attribute, consumed = decode_uint32_vlq(response, offset + 1)
                 offset += 1 + consumed
@@ -253,7 +385,7 @@ def _object_attributes(response: bytes, relation_id: int) -> _Attributes:
                         response[offset],
                         response[offset + 1],
                     )
-                    return attributes
+                    return class_id, attributes
                 _, consumed = decode_pvalue_to_bytes(response, offset)
                 if offset + consumed > len(response):  # the codec returns a value cut short as it is
                     raise ValueError(f"EXPLORE reply ends inside attribute {attribute}")
@@ -267,7 +399,7 @@ def _object_attributes(response: bytes, relation_id: int) -> _Attributes:
                     logger.warning(
                         "Block properties of 0x%08X are partial: an object inside it is unreadable: %s", relation_id, exc
                     )
-                    return attributes
+                    return class_id, attributes
             else:
                 offset += 1  # an element this parser does not read
     except (struct.error, IndexError, RecursionError) as exc:
@@ -323,6 +455,11 @@ def _nanoseconds(response: bytes, found: Optional[tuple[int, int, int]]) -> Opti
     return int.from_bytes(value, "big") if value is not None and len(value) == 8 else None
 
 
+def _rid(response: bytes, found: Optional[tuple[int, int, int]]) -> Optional[int]:
+    value = _value(response, found, (DataType.RID,))
+    return int.from_bytes(value, "big") if value is not None and len(value) == 4 else None
+
+
 def _datetime(nanoseconds: Optional[int]) -> Optional[datetime.datetime]:
     return None if nanoseconds is None else nanoseconds_to_datetime(nanoseconds)
 
@@ -347,20 +484,25 @@ def _texts(response: bytes, found: Optional[tuple[int, int, int]]) -> dict[str, 
     return {language_tag(key - 1): text.decode("utf-8", errors="replace") for key, text in elements if text}
 
 
-def _ident_es_header(response: bytes, found: Optional[tuple[int, int, int]]) -> dict[str, str]:
-    """The attributes of ``HeaderData`` in the IdentES document, or an empty dict when there is none."""
+def _ident_es(response: bytes, found: Optional[tuple[int, int, int]]) -> Optional[ET.Element]:
+    """The IdentES document of the block, or None when there is none."""
     blob = _value(response, found, (DataType.BLOB,))
     if blob is None:
-        return {}
+        return None
     # the PLC puts a version before the stream, so the stream is searched for
     for stream in iter_preset_streams(blob):
         if stream.preset.kind != "IdentES":
             continue
         try:
-            header = stream.xml.find(".//HeaderData")
+            return stream.xml
         except ET.ParseError as exc:
             logger.warning("IdentES document is not well-formed XML: %s", exc)
-            return {}
-        return dict(header.attrib) if header is not None else {}
+            return None
     logger.warning("No IdentES document in the block's attribute %d", Ids.BLOCK_IDENT_ES)
-    return {}
+    return None
+
+
+def _element_attributes(document: Optional[ET.Element], tag: str) -> dict[str, str]:
+    """The attributes of the first element `tag` in the IdentES document, or an empty dict when there is none."""
+    element = document.find(f".//{tag}") if document is not None else None
+    return dict(element.attrib) if element is not None else {}

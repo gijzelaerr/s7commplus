@@ -373,7 +373,8 @@ class Ids(IntEnum):
     # ULInt nanoseconds since 1970-01-01 UTC; LAST_LOADED is a Timestamp that
     # matched TIA's "last loaded" to the second. IDENT_ES is a BLOB holding the
     # IdentES document (header data: author, family, user-defined ID, version).
-    # Not verified on an S7-1200 or on any block other than a DB.
+    # FBs, FCs and a program-cycle OB send the same attributes (CPU 1512SP F-1 PN
+    # FW V1.8.4 and CPU 1511-1 PN FW V2.9.9). Not verified on an S7-1200.
     BLOCK_IDENT_ES = 2449
     BLOCK_WORK_MEMORY = 2451
     BLOCK_CODE_MODIFIED = 2453
@@ -381,6 +382,13 @@ class Ids(IntEnum):
     BLOCK_DATA_MODIFIED = 2529
     BLOCK_INTERFACE_MODIFIED = 2543
     BLOCK_LAST_LOADED = 8067
+    # A data block's type info, a RID: the same RID a read of the DB's LID 1 returns.
+    # 0x9200xxxx (xxxx the DB's own number) for a global DB, 0x9300xxxx for an instance
+    # DB, 0x91FDxxxx or 0x91FFxxxx for a DB typed with a UDT. Source: EXPLORE replies
+    # of every DB of a test program on a CPU 1512SP F-1 PN FW V1.8.4 and a CPU 1511-1 PN
+    # FW V2.9.9, compared with LID 1 reads and the DBs' IdentES DatablockType. FBs, FCs
+    # and OBs do not send it. Ids.cs does not name it.
+    DB_TYPE_INFO_RID = 7833
     # The block title in every project language, a sparse WString array keyed
     # like AS_OBJECT_ES_COMMENT. Same source as the block attributes above.
     AS_OBJECT_ES_TITLE = 4287
