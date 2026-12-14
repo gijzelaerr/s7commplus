@@ -61,3 +61,35 @@ jobs:
           required = ('s7commplus/py.typed', 's7commplus/v1_session_key/LICENSE-HarpoS7', 's7commplus/v1_session_key/ARCHITECTURE.md');
           assert all(item in names for item in required);
           assert any(item.startswith('s7commplus/zlib_dicts/') and item.endswith('.xml') for item in names)"
+
+  # Differential checks against lean-s7commplus, the Lean model with machine-checked codec
+  # properties: its client runs against this emulator, and its fuzzer feeds the same random
+  # frames to both decoders (an accepted frame must decode to the same value in both). This is
+  # evidence, not a proof of the Python code. Re-pin when lean-s7commplus changes.
+  lean-conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: gijzelaerr/lean-s7commplus
+          ref: a6d37dee96b7fa1c4799382542f828b16f7174f6
+          path: lean-s7commplus
+          persist-credentials: false
+      - uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: lean-s7commplus
+          build-args: lean-s7commplus-cli lean-s7commplus-decode
+          test: false
+          lint: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python -m pip install .
+      - name: Lean client against this emulator
+        working-directory: lean-s7commplus
+        run: python integration/run.py
+      - name: Differential fuzzer against this package's decoders
+        working-directory: lean-s7commplus
+        run: python integration/fuzz.py
