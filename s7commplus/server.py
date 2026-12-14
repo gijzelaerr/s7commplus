@@ -45,6 +45,7 @@ from .codec import (
     decode_header,
     decode_pvalue_to_bytes,
     encode_header,
+    encode_pvalue_array,
     encode_pvalue_blob,
     encode_pvalue_typed,
     encode_pvalue_sparse_blobs,
@@ -79,7 +80,7 @@ from .identification import (
     encode_timestamp_pvalue,
     encode_wstring_pvalue,
 )
-from .typeinfo import PROCESS_AREAS
+from .typeinfo import CLASS_OMS_TYPE_INFO_CONTAINER, PROCESS_AREAS, extract_type_info_objects, parse_object
 from .vlq import decode_int32_vlq, decode_uint32_vlq, decode_uint64_vlq, encode_int32_vlq, encode_uint32_vlq, encode_uint64_vlq
 from .zlib_dicts import ZLIB_DICT_IDENTITIES
 
@@ -342,6 +343,9 @@ class CPUState(IntEnum):
     RUN = 2
 
 
+# The array element a STRING and a WSTRING are read as (see DataBlock.read_symbol).
+_STRING_READ_ELEMENTS = {DataType.S7STRING: DataType.USINT, DataType.WSTRING: DataType.UINT}
+
 # Mapping from SoftDataType to wire DataType and byte size
 _SOFT_TO_WIRE: dict[int, tuple[int, int]] = {
     SoftDataType.BOOL: (DataType.BOOL, 1),
@@ -390,17 +394,136 @@ _TYPE_NAME_MAP: dict[str, int] = {
 class DBVariable:
     """A variable in a data block."""
 
-    def __init__(self, name: str, soft_datatype: int, byte_offset: int):
+    def __init__(self, name: str, soft_datatype: int, byte_offset: int, bit_offset: int = 0):
         self.name = name
         self.soft_datatype = soft_datatype
         self.byte_offset = byte_offset
+        #: The bit of a Bool within its byte, 0 to 7; 0 for every other type.
+        self.bit_offset = bit_offset
+        #: The SymbolCRC the generated type info carries for the variable. A PLC sends one per
+        #: member, but how it computes it is unknown, so the emulator sends 0 unless this is set.
+        self.symbol_crc = 0
 
         wire_info = _SOFT_TO_WIRE.get(soft_datatype, (DataType.BYTE, 1))
         self.wire_datatype = wire_info[0]
         self.byte_size = wire_info[1]
 
     def __repr__(self) -> str:
-        return f"DBVariable({self.name!r}, type={self.soft_datatype}, offset={self.byte_offset})"
+        bit = f".{self.bit_offset}" if self.soft_datatype == SoftDataType.BOOL else ""
+        return f"DBVariable({self.name!r}, type={self.soft_datatype}, offset={self.byte_offset}{bit})"
+
+
+# The type info the emulator generates for the variables of a register_db() block, in the
+# layout a CPU 1512C-1 PN (6ES7 512-1CK01-0AB0, FW V2.9) sends for a standard-access DB:
+# see tests/fixtures/s7_1500_db_alltypes_std.py and tests/test_register_db_type_info.py,
+# which rebuilds that capture from these pieces.
+#
+# The type-info RID of DB n (0x92000029 for DB41; also so for DB83, DB84, DB105 and DB107
+# in the captures of tests/test_typeinfo.py).
+_TYPE_INFO_RID_BASE = 0x92000000
+# The first member's LID; the others follow in declaration order (every capture).
+_FIRST_MEMBER_LID = 9
+# The OMS type-info container as it opens: RelationId 537, ClassId 534, ClassFlags 0x30, and
+# an empty ObjectVariableTypeName.
+_TYPE_INFO_CONTAINER_START = bytes.fromhex("a10000021984163000a38169001500")
+# A type object opens with its RelationId, ClassId 511 (TypeInfo) and ClassFlags 0x20.
+_TYPE_OBJECT_CLASS = bytes.fromhex("837f2000")
+# The first vartype block starts with this FirstId (LE u32 0x80000002 in every capture).
+_VARTYPE_FIRST_ID = bytes.fromhex("02000080")
+# The longest vartype block in the captures is 228 bytes, and the two that would have
+# reached 240 were split there. Where between 229 and 239 a PLC splits is not known.
+_MAX_VARTYPE_BLOCK = 228
+# Element and offset-info layout of a standard-access member: AttributeFlags 0x8AC0
+# (POffsetInfoType 8, Std) for a scalar and 0x9AC0 (9, String) for a String or WString;
+# BitoffsetinfoFlags 0x08 (classic). A Bool at a bit other than 0 adds the bit to
+# bits 4..6 of the BitoffsetinfoFlags, where typeinfo.VartypeListElement reads a classic
+# (standard-access) bit offset; s7-ground-truth confirmed those offsets on real PLCs for
+# the acceptance DB's Bools at 36.0..36.7. It also goes in the low bits of the
+# AttributeFlags, which that parser reads as the optimized bit offset; nothing confirms
+# that. No capture shows such a Bool: every captured Bool member sits at bit 0.
+_STD_SCALAR_FLAGS = 0x8AC0
+_STD_STRING_FLAGS = 0x9AC0
+_STD_BITOFFSET_FLAGS = 0x08
+# The declared length of the String and WString register_db() serves: String[254] and
+# WString[254], sent as 254 and 256 (vString and vWString in the capture).
+_STRING_LENGTH = 254
+
+
+def _vartype_element(lid: int, var: DBVariable) -> bytes:
+    """The vartype-list element describing ``var`` in a standard-access DB."""
+    if var.soft_datatype in (SoftDataType.STRING, SoftDataType.WSTRING):
+        flags = _STD_STRING_FLAGS
+        offset_info = struct.pack("<HHII", _STRING_LENGTH, _STRING_LENGTH + 2, var.byte_offset, var.byte_offset)
+    else:
+        flags = _STD_SCALAR_FLAGS | var.bit_offset
+        offset_info = struct.pack("<HH", var.byte_offset, var.byte_offset)
+    bit_flags = _STD_BITOFFSET_FLAGS | (var.bit_offset << 4)
+    return (
+        struct.pack("<II", lid, var.symbol_crc) + bytes([var.soft_datatype]) + struct.pack(">HB", flags, bit_flags) + offset_info
+    )
+
+
+def _blocked_list(tag: int, entries: Sequence[bytes], max_block: int, first: bytes = b"") -> bytes:
+    """A vartype or varname list: blocks of whole entries, each after its BE u16 length, then a zero length.
+
+    ``first`` opens the first block and counts toward its length. A block takes entries
+    while it stays within ``max_block`` bytes, and at least one.
+    """
+    out = bytearray([tag])
+    block = bytearray(first)
+    count = 0
+    for entry in entries:
+        if count and len(block) + len(entry) > max_block:
+            out += struct.pack(">H", len(block)) + block
+            block, count = bytearray(), 0
+        block += entry
+        count += 1
+    if count:
+        out += struct.pack(">H", len(block)) + block
+    return bytes(out + b"\x00\x00")
+
+
+def _type_object(rid: int, members: Sequence[tuple[str, bytes]], size: int, modification_time: int, attribute_410: int) -> bytes:
+    """A type object of the OMS type-info container, for a standard-access DB.
+
+    Args:
+        rid: Its RelationId, the type-info RID a read of the DB's LID 1 returns.
+        members: Per member, in declaration order, its name and its vartype-list element.
+        size: The DB's size in bytes, sent as TI_TCOM_SIZE (1502) and in the struct 611.
+        modification_time: VARIABLE_TYPE_STRUCT_MODIFICATION_TIME (529), a ULINT. The
+            captured values do not look like times; the clients only compare them.
+        attribute_410: Attribute 410, a ULINT of unknown meaning (in the captures, nanoseconds
+            since 1970 around the time the program was downloaded).
+    """
+
+    def attribute(attribute_id: int, value: bytes) -> bytes:
+        return bytes([ElementID.ATTRIBUTE]) + encode_uint32_vlq(attribute_id) + value
+
+    def ulint(value: int) -> bytes:
+        return bytes([0x00, DataType.ULINT]) + encode_uint64_vlq(value)
+
+    def udint(value: int) -> bytes:
+        return bytes([0x00, DataType.UDINT]) + encode_uint32_vlq(value)
+
+    # Attribute ids, types and the values other than size and the two ULINTs as in every capture.
+    sizes = bytes([0x00, DataType.STRUCT]) + struct.pack(">I", 1542)
+    sizes += encode_uint32_vlq(1543) + udint(size) + encode_uint32_vlq(1544) + udint(0) + encode_uint32_vlq(1545) + udint(4)
+    obj = bytearray([ElementID.START_OF_OBJECT]) + struct.pack(">I", rid) + _TYPE_OBJECT_CLASS
+    obj += attribute(Ids.OBJECT_VARIABLE_TYPE_NAME, bytes([0x00, DataType.WSTRING, 0x00]))
+    obj += attribute(392, bytes([0x00, DataType.DWORD]) + struct.pack(">I", 0x80000003))
+    obj += attribute(404, udint(0))
+    obj += attribute(Ids.VARIABLE_TYPE_STRUCT_MODIFICATION_TIME, ulint(modification_time))
+    obj += attribute(1502, udint(size))  # typeinfo.TI_TCOM_SIZE
+    obj += attribute(1503, bytes([0x00, DataType.DINT]) + encode_int32_vlq(1))
+    obj += attribute(611, sizes + b"\x00")
+    obj += attribute(410, ulint(attribute_410))
+    obj += attribute(412, bytes([0x00, DataType.WORD]) + struct.pack(">H", 1))
+    obj += attribute(413, udint(0))
+    obj += _blocked_list(ElementID.VARTYPE_LIST, [element for _, element in members], _MAX_VARTYPE_BLOCK, _VARTYPE_FIRST_ID)
+    names = [bytes([len(raw)]) + raw + b"\x00" for raw in (name.encode("utf-8") for name, _ in members)]
+    obj += _blocked_list(ElementID.VARNAME_LIST, names, 0xFFFF)  # one block in every capture, up to 286 bytes
+    obj += bytes([ElementID.TERMINATING_OBJECT])
+    return bytes(obj)
 
 
 # When an emulated block was last changed: 2026-01-01 00:00:00 UTC, in nanoseconds since 1970.
@@ -446,18 +569,72 @@ class DataBlock:
         #: The IdentES document sent as attribute 2449, or None to leave the attribute out.
         self.ident_es: Optional[str] = _DEFAULT_IDENT_ES
 
-    def add_variable(self, name: str, type_name: str, byte_offset: int) -> None:
+    def add_variable(self, name: str, type_name: str, byte_offset: int, bit_offset: int = 0) -> None:
         """Register a named variable in this data block.
 
+        Unless the block was registered with :meth:`S7CommPlusServer.register_symbolic_db`,
+        its variables are what ``browse()`` lists for it and what reads and writes by
+        name reach, in the order they were added.
+
         Args:
-            name: Variable name (e.g. "temperature")
-            type_name: PLC type name (e.g. "Real", "Int", "Bool")
-            byte_offset: Byte offset within the data block
+            name: Variable name (e.g. "temperature"), at most 255 bytes in UTF-8
+            type_name: PLC type name (e.g. "Real", "Int", "Bool"), one of those
+                :meth:`S7CommPlusServer.register_db` lists
+            byte_offset: Byte offset within the data block, 0 to 65535
+            bit_offset: For a Bool, its bit in that byte, 0 to 7
+
+        Raises:
+            ValueError: An unknown type name, a bit offset other than 0 for any
+                other type, or a name or offset the type info cannot carry.
         """
         soft_type = _TYPE_NAME_MAP.get(type_name)
         if soft_type is None:
-            raise ValueError(f"Unknown type name: {type_name!r}")
-        self.variables[name] = DBVariable(name, soft_type, byte_offset)
+            raise ValueError(f"Unknown type name: {type_name!r}; supported are {', '.join(_TYPE_NAME_MAP)}")
+        if not 0 <= bit_offset <= (7 if soft_type == SoftDataType.BOOL else 0):
+            raise ValueError(f"{name!r}: bit offset {bit_offset} is not valid for a {type_name}")
+        if not 0 <= byte_offset <= 0xFFFF:
+            raise ValueError(f"{name!r}: byte offset {byte_offset} is outside 0..65535")
+        if len(name.encode("utf-8")) > 255:
+            raise ValueError(f"{name!r}: a name takes at most 255 bytes in UTF-8")
+        self.variables[name] = DBVariable(name, soft_type, byte_offset, bit_offset)
+
+    @property
+    def generated_type_info_rid(self) -> Optional[int]:
+        """The type-info RID of the type info generated from :attr:`variables`.
+
+        None when there is none: the block has no variables, or it was registered with
+        :meth:`S7CommPlusServer.register_symbolic_db`, whose type info is captured.
+        """
+        if self.type_info_rid is not None or not self.variables:
+            return None
+        return _TYPE_INFO_RID_BASE | (self.number & 0xFFFF)
+
+    def type_info_object(self) -> Optional[bytes]:
+        """The type object of the OMS type-info container generated from :attr:`variables`.
+
+        It has the layout an S7-1500 (FW V2.9) sends for a standard-access DB: one member
+        per variable, in the order they were added, with LIDs from 9. Its size is that of
+        the variables, rounded up to an even number of bytes, as TIA Portal lays out a
+        standard-access DB; :attr:`interface_modified_ns` stands in for the two ULINT
+        attributes whose meaning is not known. None if the block has no generated type info
+        (see :attr:`generated_type_info_rid`).
+        """
+        rid = self.generated_type_info_rid
+        if rid is None:
+            return None
+        variables = list(self.variables.values())
+        members = [(var.name, _vartype_element(lid, var)) for lid, var in enumerate(variables, _FIRST_MEMBER_LID)]
+        end = max(var.byte_offset + (1 if var.soft_datatype == SoftDataType.BOOL else var.byte_size) for var in variables)
+        return _type_object(rid, members, end + end % 2, self.interface_modified_ns, self.interface_modified_ns)
+
+    def _symbol_table(self) -> dict[tuple[int, ...], tuple[DataType, int, int, int]]:
+        """Per LID path, the wire datatype, byte offset, bit offset and size of each symbol."""
+        if self.generated_type_info_rid is None:
+            return self.symbols
+        return {
+            (lid,): (DataType(var.wire_datatype), var.byte_offset, var.bit_offset, var.byte_size)
+            for lid, var in enumerate(list(self.variables.values()), _FIRST_MEMBER_LID)
+        }
 
     def read(self, offset: int, size: int) -> bytes:
         """Read bytes from the data block.
@@ -505,21 +682,26 @@ class DataBlock:
     def read_symbol(self, lids: tuple[int, ...]) -> Optional[bytes]:
         """The PValue a symbolic read of ``lids`` returns, or None when this block has no such symbol."""
         # Unverified: no capture shows the PValue types of these replies (RID for LID 1, the symbol's
-        # own type otherwise); the clients use only the value bytes.
-        if lids == (1,) and self.type_info_rid is not None:
-            return encode_pvalue_typed(DataType.RID, struct.pack(">I", self.type_info_rid))
-        symbol = self.symbols.get(lids)
+        # own type otherwise); the clients use only the value bytes. A STRING or WSTRING goes out as
+        # a PLC sends it: a USINT or UINT array of [max length, length, characters...] (lean-s7commplus
+        # Tests.lean, testArrayFlag80: a CPU 1512SP F-1 PN FW V1.8.4, which also sets flag 0x80).
+        type_info_rid = self.type_info_rid if self.type_info_rid is not None else self.generated_type_info_rid
+        if lids == (1,) and type_info_rid is not None:
+            return encode_pvalue_typed(DataType.RID, struct.pack(">I", type_info_rid))
+        symbol = self._symbol_table().get(lids)
         if symbol is None:
             return None
         datatype, byte_offset, bit_offset, size = symbol
         raw = self.read(byte_offset, size)
         if datatype == DataType.BOOL:
             raw = bytes([(raw[0] >> bit_offset) & 1])
+        elif datatype in _STRING_READ_ELEMENTS:
+            return encode_pvalue_array(_STRING_READ_ELEMENTS[datatype], raw)
         return encode_pvalue_typed(datatype, raw)
 
     def write_symbol(self, lids: tuple[int, ...], data: bytes) -> bool:
         """Write the symbol ``lids``. False, with nothing written, when there is none or ``data`` is the wrong size."""
-        symbol = self.symbols.get(lids)
+        symbol = self._symbol_table().get(lids)
         if symbol is None or len(data) != symbol[3]:
             return False
         datatype, byte_offset, bit_offset, _size = symbol
@@ -750,19 +932,38 @@ class S7CommPlusServer:
         self._cpu_state = state
 
     def register_db(
-        self, db_number: int, variables: dict[str, tuple[str, int]], size: int = 1024, *, read_only: bool = False
+        self,
+        db_number: int,
+        variables: Mapping[str, tuple[str, int] | tuple[str, int, int]],
+        size: int = 1024,
+        *,
+        read_only: bool = False,
     ) -> DataBlock:
         """Register a data block with named variables.
 
+        ``browse()`` lists the variables, and reads and writes by name reach them: the
+        emulator generates the block's type info from them, in the layout an S7-1500
+        sends for a standard-access DB (see :meth:`DataBlock.type_info_object`). A
+        block without variables is not browsable, as before.
+
         Args:
             db_number: Data block number (e.g. 1 for DB1)
-            variables: Dict mapping variable name to (type_name, byte_offset)
-                       e.g. {"temperature": ("Real", 0), "count": ("Int", 4)}
+            variables: Dict mapping variable name to (type_name, byte_offset) or, for a
+                Bool, (type_name, byte_offset, bit_offset), e.g.
+                {"temperature": ("Real", 0), "count": ("Int", 4), "running": ("Bool", 6, 3)}.
+                The types are Bool, Byte, Char, Word, Int, DWord, DInt, Real, LReal,
+                USInt, UInt, UDInt, SInt, ULInt, LInt, LWord, String (a String[254],
+                256 bytes) and WString (a WString[254], 512 bytes).
             size: Data block size in bytes
             read_only: Refuse every client write to the block with an item error
 
         Returns:
             The created DataBlock
+
+        Raises:
+            ValueError: An unknown type name, a bit offset on a type other than Bool, or
+                a block whose type info would share its RID with a type object of the
+                type-info reply registered with :meth:`register_symbolic_db`.
 
         Example::
 
@@ -770,12 +971,18 @@ class S7CommPlusServer:
                 "temperature": ("Real", 0),
                 "pressure": ("Real", 4),
                 "running": ("Bool", 8),
+                "alarm": ("Bool", 8, 1),
                 "count": ("DInt", 10),
             })
         """
         db = DataBlock(db_number, size)
-        for name, (type_name, offset) in variables.items():
-            db.add_variable(name, type_name, offset)
+        for name, (type_name, offset, *bit) in variables.items():
+            if len(bit) > 1:
+                raise ValueError(f"{name!r}: expected (type_name, byte_offset) or (type_name, byte_offset, bit_offset)")
+            db.add_variable(name, type_name, offset, *bit)
+        rid = db.generated_type_info_rid
+        if rid is not None and rid in _captured_type_rids(self._type_info_reply):
+            raise ValueError(f"The registered type-info reply already holds type object 0x{rid:08X} of DB{db_number}")
         db.read_only = read_only
         self._data_blocks[db_number] = db
         return db
@@ -1980,8 +2187,10 @@ class S7CommPlusServer:
             response += struct.pack(">I", 0)
             return bytes(response)
 
-        if explore_id == Ids.OBJECT_OMS_TYPE_INFO_CONTAINER and self._type_info_reply is not None:
-            return bytes(response) + self._type_info_reply  # carries its own ReturnValue, objects and trailer
+        if explore_id == Ids.OBJECT_OMS_TYPE_INFO_CONTAINER:
+            type_info = self._type_info_container_reply()
+            if type_info is not None:
+                return bytes(response) + type_info  # carries its own ReturnValue, objects and trailer
 
         response += encode_uint32_vlq(0)  # Return code: success
 
@@ -2043,6 +2252,31 @@ class S7CommPlusServer:
         # Final terminator
         response += struct.pack(">I", 0)
         return bytes(response)
+
+    def _type_info_container_reply(self) -> Optional[bytes]:
+        """The reply body to an EXPLORE of the OMS type-info container, or None if there is no type info.
+
+        The type objects generated for register_db() blocks go after those of the reply
+        register_symbolic_db() registered, inside its container, or alone in a container
+        of their own, with the ReturnValue before it and four zero bytes after it, as the
+        emulator sends every EXPLORE reply. (A PLC also sends the ExploreId and the session's
+        IntegrityId before the objects.) One a captured reply already holds is left out.
+        """
+        captured = self._type_info_reply
+        skip = _captured_type_rids(captured)
+        generated = b"".join(
+            obj
+            for _, db in sorted(self._data_blocks.items())
+            if db.generated_type_info_rid not in skip and (obj := db.type_info_object()) is not None
+        )
+        if captured is None:
+            if not generated:
+                return None
+            return b"\x00" + _TYPE_INFO_CONTAINER_START + generated + bytes([ElementID.TERMINATING_OBJECT]) + bytes(4)
+        container_end = _type_info_container_end(captured)
+        if not generated or container_end is None:
+            return captured
+        return captured[:container_end] + generated + captured[container_end:]
 
     def _block_properties_object(self, db: DataBlock, requested: Optional[frozenset[int]]) -> bytes:
         """A data block with the attributes an S7-1500 sends for an EXPLORE of its RID, those of `requested` only.
@@ -2938,6 +3172,35 @@ def _requested_attributes(request_data: bytes) -> Optional[frozenset[int]]:
     except (ValueError, IndexError):
         return None
     return frozenset(ids) if ids else None
+
+
+def _type_info_container_end(reply: bytes) -> Optional[int]:
+    """Where the OMS type-info container in a type-info reply body ends: the offset of its TerminatingObject.
+
+    None if the reply does not parse or holds no such container, as a captured reply cut
+    by hand may not.
+    """
+    try:
+        _, offset = decode_uint64_vlq(reply, 0)
+        offset = reply.find(ElementID.START_OF_OBJECT, offset)
+        if offset < 0:
+            return None
+        container, end = parse_object(reply, offset)
+    except (ValueError, IndexError, struct.error, RecursionError):
+        return None
+    if container.class_id != CLASS_OMS_TYPE_INFO_CONTAINER or reply[end - 1] != ElementID.TERMINATING_OBJECT:
+        return None
+    return end - 1
+
+
+def _captured_type_rids(reply: Optional[bytes]) -> frozenset[int]:
+    """The RelationIds of the type objects in a captured type-info reply body."""
+    if reply is None:
+        return frozenset()
+    try:
+        return frozenset(obj.relation_id for obj in extract_type_info_objects(reply))
+    except (ValueError, RecursionError):
+        return frozenset()
 
 
 def _start_of_object(rid: int, class_id: int) -> bytes:
