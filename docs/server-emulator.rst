@@ -121,6 +121,52 @@ document, or ``None`` to leave it out). The work memory is the data size.
    db.name = "Recipe"
    db.titles = {1033: "Recipe data", 1031: "Rezeptdaten"}
 
+Data subscriptions
+------------------
+
+The emulator serves data subscriptions on every session kind: plain V1, V2 over
+TLS and V1 SessionKey sessions. ``create_subscription``, receiving notifications,
+the credit the clients grant, and ``delete_subscription`` work against it as
+against a PLC:
+
+.. code-block:: python
+
+   import struct
+
+   db = server.register_symbolic_db(1, bytearray(16), 0x90000001, b"", {(2,): ("Int", 0, 0)})
+   # ... connect a client ...
+   subscription_id = client.create_subscription(["8A0E0001.2", "8A0E0001.3.4.2"], cycle_ms=50)
+   client.receive_subscription_notification(subscription_id)  # the initial values
+   db.write(0, struct.pack(">h", 42))  # on the server side
+   client.receive_subscription_notification(subscription_id)  # 8A0E0001.2: b"\x00\x2a"
+
+What the emulator does:
+
+- The session's CreateObject reply carries a second object id, the session's
+  subscription container, as a real PLC's does. Subscriptions are created in it.
+- An item is any address a read serves (see above): a ClassicBlob range or a symbol
+  of ``register_symbolic_db``. An item the emulator cannot serve is sent once as an
+  item error (status ``0x13``) and never with a value. Symbol CRCs are not checked.
+- Every ``cycle_ms`` (at least 10 ms) the emulator samples the items. The first
+  notification carries every item, later ones only the items whose value changed
+  since the last notification, and a sample in which nothing changed sends nothing.
+  Sampling reads the data block, so ``DataBlock.write`` and a change to
+  ``DataBlock.data`` are both noticed.
+- With a finite credit limit (the clients' default is 10) the emulator stops
+  sending when the credit tick reaches the limit and continues when the client
+  raises it; the clients do that on their own. The credit SetVariable gets no reply.
+- ``delete_subscription`` stops one subscription; deleting the container stops all
+  of them. A disconnect or ``Server.stop()`` ends the session and its subscriptions,
+  and a client waiting for a notification then gets a connection error.
+- Alarm subscriptions are refused with a non-zero return value.
+
+The notification layout is that of a TIA Portal capture (GH-710), and the container
+id that of a CPU 1215C capture. No capture shows the reply to a subscription
+CreateObject beyond its return value and object id, the credit tick under a finite
+limit, the item error record, whether a PLC sends unchanged items, or whether it
+answers the credit SetVariable; there the emulator does what the clients expect.
+Its notifications are not a timing model of a PLC.
+
 TLS emulator
 ------------
 
