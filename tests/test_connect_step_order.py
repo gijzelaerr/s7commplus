@@ -30,8 +30,12 @@ SESSIONS: dict[str, tuple[bool, Optional[KeyFamily], str, bool]] = {
     "v1_key-s7_1500-password": (False, KeyFamily.S7_1500, "secret", True),
     "v1_key-s7_1200-password": (False, KeyFamily.S7_1200, "secret", True),
     "v1_key-plcsim-password": (False, KeyFamily.PLCSIM, "secret", True),
+    "v1_key-s7_1500-password-pre_legitimized": (False, KeyFamily.S7_1500, "secret", True),
     "setup_refused": (False, None, "", False),
 }
+
+# Sessions whose CreateObject answers SESSION_PRE_LEGITIMIZED, as a CPU 1517-3 PN/DP FW V3.1 does (#34)
+PRE_LEGITIMIZED = {"v1_key-s7_1500-password-pre_legitimized"}
 
 STEPS = (
     "_init_ssl",
@@ -59,6 +63,7 @@ def _stub_steps(obj: Any, session: str, run_async: bool) -> list[str]:
             obj._session_id = 0x70000123
             obj._protocol_version = ProtocolVersion.V1
             obj._server_session_version = b"\x17\x00\x00\x01\x00"
+            obj._session_pre_legitimized = session in PRE_LEGITIMIZED
         elif name == "_setup_session":
             if family is not None:
                 obj._session_key = bytes(24)
@@ -156,3 +161,14 @@ def test_init_ssl_is_sent_only_before_tls(session: str) -> None:
             assert steps.index("_init_ssl") == steps.index("_activate_tls") - 1
         else:
             assert "_init_ssl" not in steps
+
+
+@pytest.mark.parametrize("session", [name for name in SESSIONS if SESSIONS[name][1] is not None])
+def test_v1_legitimates_only_with_a_password_on_a_session_that_is_not_pre_legitimized(session: str) -> None:
+    # A CPU 1517-3 PN/DP FW V3.1 without access protection answers CreateObject with
+    # SESSION_PRE_LEGITIMIZED and drops the session when it gets a legitimation anyway (#34).
+    password = SESSIONS[session][2]
+    expected = bool(password) and session not in PRE_LEGITIMIZED
+    for outcome in (_sync_connect(session), _async_connect(session)):
+        assert outcome["result"] == "connected"
+        assert ("_post_auth_legitimation" in outcome["steps"]) is expected
