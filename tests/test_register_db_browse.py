@@ -253,3 +253,15 @@ def test_register_db_refuses_a_rid_the_captured_reply_already_holds() -> None:
 def test_a_dtl_is_not_a_register_db_type() -> None:
     with pytest.raises(ValueError, match="Unknown type name: 'DTL'"):
         S7CommPlusServer().register_db(1, {"stamp": ("DTL", 0)})
+
+
+def test_strings_are_read_as_arrays_as_a_plc_sends_them() -> None:
+    """A CPU 1512SP F-1 PN FW V1.8.4 answered STRING and WSTRING reads with USINT and UINT arrays
+    of [max length, length, characters...] (lean-s7commplus Tests.lean, testArrayFlag80; it also set
+    flag 0x80, which the emulator leaves out as it does on every value)."""
+    server = S7CommPlusServer()
+    db = server.register_db(1, {"label": ("String", 0), "wide": ("WString", 256)}, size=768)
+    db.write(0, bytes([254, 7]) + b"scratch")
+    db.write(256, bytes.fromhex("00fe0007") + "scratch".encode("utf-16-be"))
+    assert db.read_symbol((9,)) == bytes.fromhex("100282 00") + bytes(db.data[0:256])
+    assert db.read_symbol((10,)) == bytes.fromhex("100382 00") + bytes(db.data[256:768])

@@ -45,6 +45,7 @@ from .codec import (
     decode_header,
     decode_pvalue_to_bytes,
     encode_header,
+    encode_pvalue_array,
     encode_pvalue_blob,
     encode_pvalue_typed,
     encode_pvalue_sparse_blobs,
@@ -341,6 +342,9 @@ class CPUState(IntEnum):
     STOP = 1
     RUN = 2
 
+
+# The array element a STRING and a WSTRING are read as (see DataBlock.read_symbol).
+_STRING_READ_ELEMENTS = {DataType.S7STRING: DataType.USINT, DataType.WSTRING: DataType.UINT}
 
 # Mapping from SoftDataType to wire DataType and byte size
 _SOFT_TO_WIRE: dict[int, tuple[int, int]] = {
@@ -676,7 +680,9 @@ class DataBlock:
     def read_symbol(self, lids: tuple[int, ...]) -> Optional[bytes]:
         """The PValue a symbolic read of ``lids`` returns, or None when this block has no such symbol."""
         # Unverified: no capture shows the PValue types of these replies (RID for LID 1, the symbol's
-        # own type otherwise); the clients use only the value bytes.
+        # own type otherwise); the clients use only the value bytes. A STRING or WSTRING goes out as
+        # a PLC sends it: a USINT or UINT array of [max length, length, characters...] (lean-s7commplus
+        # Tests.lean, testArrayFlag80: a CPU 1512SP F-1 PN FW V1.8.4, which also sets flag 0x80).
         type_info_rid = self.type_info_rid if self.type_info_rid is not None else self.generated_type_info_rid
         if lids == (1,) and type_info_rid is not None:
             return encode_pvalue_typed(DataType.RID, struct.pack(">I", type_info_rid))
@@ -687,6 +693,8 @@ class DataBlock:
         raw = self.read(byte_offset, size)
         if datatype == DataType.BOOL:
             raw = bytes([(raw[0] >> bit_offset) & 1])
+        elif datatype in _STRING_READ_ELEMENTS:
+            return encode_pvalue_array(_STRING_READ_ELEMENTS[datatype], raw)
         return encode_pvalue_typed(datatype, raw)
 
     def write_symbol(self, lids: tuple[int, ...], data: bytes) -> bool:
