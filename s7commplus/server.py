@@ -1564,10 +1564,12 @@ class S7CommPlusServer:
             response = self._handle_init_ssl(seq_num)
             rst = False
         elif function_code == FunctionCode.CREATE_OBJECT:
-            response = self._handle_create_object(seq_num, request_data, objects)
+            response = self._handle_create_object_request(seq_num, request_data, objects)
             rst = False
         elif function_code == FunctionCode.DELETE_OBJECT:
-            response = self._handle_delete_object(seq_num, req_session_id, request_data, objects)
+            if objects is not None:
+                self._delete_session_object(request_data, objects)
+            response = self._handle_delete_object(seq_num, req_session_id)
             rst = False
         elif function_code == FunctionCode.EXPLORE:
             response = self._handle_explore(seq_num, req_session_id, request_data)
@@ -1652,8 +1654,13 @@ class S7CommPlusServer:
         response += struct.pack(">I", 0)
         return bytes(response)
 
-    def _handle_create_object(self, seq_num: int, request_data: bytes, objects: Optional[_SessionObjects] = None) -> bytes:
-        """Handle CreateObject: a subscription in the session's container, else a new session."""
+    def _handle_create_object_request(self, seq_num: int, request_data: bytes, objects: Optional[_SessionObjects]) -> bytes:
+        """Handle CreateObject: a subscription in the session's container, else a new session.
+
+        A new session goes through `_handle_create_object`, with the signature it always
+        had (subclasses override it, e.g. lean-s7commplus's TLS integration server); the
+        container is taken from its reply's second object id.
+        """
         try:
             subscription = _parse_subscription_request(request_data)
         except ValueError as exc:
@@ -1661,13 +1668,19 @@ class S7CommPlusServer:
             return self._create_object_reply(seq_num, _SUBSCRIPTION_REFUSED, [])
         if subscription is not None:
             return self._handle_create_subscription(seq_num, subscription, objects)
+        response = self._handle_create_object(seq_num, request_data)
+        if objects is not None:
+            object_ids, _, _ = parse_create_object_session_id(response[10:])
+            if len(object_ids) > 1:
+                objects.containers.add(object_ids[1])
+        return response
 
+    def _handle_create_object(self, seq_num: int, request_data: bytes) -> bytes:
+        """Handle CreateObject -- establish a session, with its subscription container."""
         with self._lock:
             session_id = self._next_session_id
             self._next_session_id += 1
         container_id = self._allocate_object_id()
-        if objects is not None:
-            objects.containers.add(container_id)
 
         # Response header is 10 bytes (no SessionId); real PLCs return
         # the session id in the body as ObjectIds[0].
@@ -1928,21 +1941,23 @@ class S7CommPlusServer:
             + bytes(4)
         )
 
-    def _handle_delete_object(
-        self, seq_num: int, session_id: int, request_data: bytes = b"", objects: Optional[_SessionObjects] = None
-    ) -> bytes:
-        """Handle DeleteObject: a subscription, the subscription container, or the session.
+    @staticmethod
+    def _delete_session_object(request_data: bytes, objects: _SessionObjects) -> None:
+        """Forget the subscription, or the container with all its subscriptions, a DeleteObject names.
 
-        Deleting the container deletes its subscriptions too. Any other object id, the
-        session's among them, is answered with success as before.
+        Any other object id, the session's among them, changes nothing here.
         """
-        if objects is not None and len(request_data) >= 4:
-            object_id = struct.unpack_from(">I", request_data, 0)[0]
-            if objects.subscriptions.pop(object_id, None) is not None:
-                logger.debug(f"Subscription {object_id:#x} deleted")
-            elif object_id in objects.containers:
-                objects.containers.discard(object_id)
-                objects.subscriptions.clear()
+        if len(request_data) < 4:
+            return
+        object_id = struct.unpack_from(">I", request_data, 0)[0]
+        if objects.subscriptions.pop(object_id, None) is not None:
+            logger.debug(f"Subscription {object_id:#x} deleted")
+        elif object_id in objects.containers:
+            objects.containers.discard(object_id)
+            objects.subscriptions.clear()
+
+    def _handle_delete_object(self, seq_num: int, session_id: int) -> bytes:
+        """Handle DeleteObject: answered with success (see `_delete_session_object`)."""
         response = bytearray()
         response += self._build_response_header(FunctionCode.DELETE_OBJECT, seq_num)
         response += encode_uint32_vlq(0)  # Return code: success

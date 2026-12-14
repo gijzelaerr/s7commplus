@@ -206,6 +206,42 @@ def test_alarm_subscriptions_are_refused(plain_server: S7CommPlusServer) -> None
         client.disconnect()
 
 
+class _OverridingServer(S7CommPlusServer):
+    """Overrides the reply hooks with their long-standing signatures, as lean-s7commplus's
+    TLS integration server (`LegitimatingServer` in tls/integration.py) does."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[str] = []
+
+    def _handle_create_object(self, seq_num: int, request_data: bytes) -> bytes:
+        self.calls.append("create")
+        return super()._handle_create_object(seq_num, request_data)
+
+    def _handle_delete_object(self, seq_num: int, session_id: int) -> bytes:
+        self.calls.append("delete")
+        return super()._handle_delete_object(seq_num, session_id)
+
+
+def test_subclass_hooks_keep_their_signatures() -> None:
+    """Regression: passing the session's objects to these hooks broke subclasses that
+    override them, and the emulator dropped their connection (lean-s7commplus#68)."""
+    server = _OverridingServer()
+    server.register_symbolic_db(1, bytearray(16), 0x90000001, b"", {(2,): ("Int", 0, 0)})
+    server.start(host="127.0.0.1", port=0)
+    client = S7CommPlusClient()
+    try:
+        client.connect("127.0.0.1", port=server.port)
+        subscription_id = client.create_subscription([SubscriptionItem.from_tag(COUNT, reference_id=7)], cycle_ms=20)
+        assert client.receive_subscription_notification(subscription_id, timeout=WAIT).decoded_values == {7: 0}
+        client.delete_subscription(subscription_id)
+        assert client.db_read(1, 0, 2) == bytes(2)
+    finally:
+        client.disconnect()
+        server.stop()
+    assert server.calls[:2] == ["create", "delete"]
+
+
 def test_stop_with_an_active_subscription_closes_the_session(plain_server: S7CommPlusServer) -> None:
     server = plain_server
     db = server.get_db(1)
@@ -316,7 +352,7 @@ def test_session_reply_carries_the_subscription_container() -> None:
     """Like a CPU 1215C FW V4.2 (`… 36 00 02 8735 8728 a1 …`): two object ids, the session then its container."""
     server = S7CommPlusServer()
     objects = _SessionObjects()
-    reply = server._handle_create_object(1, b"", objects)
+    reply = server._handle_create_object_request(1, b"", objects)
     object_ids, offset, return_value = parse_create_object_session_id(reply[10:])
     assert return_value == 0 and len(object_ids) == 2
     assert objects.containers == {object_ids[1]}
@@ -347,10 +383,10 @@ def test_subscription_request_rejects_truncation() -> None:
 def test_create_in_an_unknown_container_and_bad_requests_are_refused() -> None:
     server = S7CommPlusServer()
     objects = _SessionObjects(containers={0x70000001})
-    reply = server._handle_create_object(1, _create_request(0x70000099), objects)
+    reply = server._handle_create_object_request(1, _create_request(0x70000099), objects)
     assert decode_uint64_vlq(reply, 10)[0] == _OBJECT_NOT_FOUND
     truncated = _create_request(0x70000001)[:-30]
-    reply = server._handle_create_object(1, truncated, objects)
+    reply = server._handle_create_object_request(1, truncated, objects)
     assert decode_uint64_vlq(reply, 10)[0] == _SUBSCRIPTION_REFUSED
     assert not objects.subscriptions
 
@@ -358,9 +394,9 @@ def test_create_in_an_unknown_container_and_bad_requests_are_refused() -> None:
 def test_deleting_the_container_deletes_its_subscriptions() -> None:
     server = S7CommPlusServer()
     objects = _SessionObjects(containers={0x7000AAAA})
-    server._handle_create_object(1, _create_request(0x7000AAAA), objects)
+    server._handle_create_object_request(1, _create_request(0x7000AAAA), objects)
     assert len(objects.subscriptions) == 1
-    server._handle_delete_object(2, 0x70400000, build_delete_subscription_request(0x7000AAAA, ProtocolVersion.V2), objects)
+    server._delete_session_object(build_delete_subscription_request(0x7000AAAA, ProtocolVersion.V2), objects)
     assert not objects.subscriptions and not objects.containers
 
 
