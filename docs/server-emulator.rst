@@ -140,18 +140,22 @@ the time types cannot be declared this way.
 A real S7-1500 sends a SymbolCRC per member; how it computes it is not known, so
 the emulator sends 0 unless ``DataBlock.variables[name].symbol_crc`` is set. The
 clients send SymbolCRC 0 with their named reads and writes anyway. No capture
-shows a Bool member at a bit other than 0: the bit goes where the type-info
-parser reads it, and ``browse()`` against real PLCs reports Bools on bits 1
-to 7 from there. ``tests/test_register_db_type_info.py`` rebuilds a captured
+shows a Bool member at a bit other than 0. The bit goes in bits 4 to 6 of the
+member's BitoffsetinfoFlags, where the type-info parser reads a standard-access
+bit offset (its offsets for the Bools at 36.0 to 36.7 of the acceptance DB were
+confirmed against real PLCs), and, without a source, also in the low bits of its
+AttributeFlags. ``tests/test_register_db_type_info.py`` rebuilds a captured
 type-info reply from these pieces byte for byte.
 
 For any other layout, ``register_symbolic_db`` serves a type-info reply captured
 from a real PLC as it is, with the LID path and offset of each symbol. The type
-objects generated for ``register_db`` blocks are added to its container, and a
+objects generated for ``register_db`` blocks are added to its container. A
 ``register_db`` block whose type object the captured reply already holds is
-refused. A block without variables (``register_raw_db``, or ``register_db`` with
-none) has no type info, and ``browse()`` skips it. A ``read_only`` block refuses
-writes by name as it refuses writes by address.
+refused when it is registered after that reply; registered before it, or given
+its first variable later, the captured type object is the one served. A block
+without variables (``register_raw_db``, or ``register_db`` with none) has no type
+info, and ``browse()`` skips it. A ``read_only`` block refuses writes by name as
+it refuses writes by address.
 
 Block properties
 ----------------
