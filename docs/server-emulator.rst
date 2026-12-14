@@ -83,14 +83,16 @@ copied, and the two servers would then each have their own DB1. Without
 Addresses the emulator serves
 -----------------------------
 
-The emulator holds each data block as bytes, so it serves one kind of address: a
-ClassicBlob byte range. That is what ``db_read`` and ``db_write`` send, and what
+The emulator holds each data block as bytes. It serves a ClassicBlob byte range of
+any block: that is what ``db_read`` and ``db_write`` send, and what
 ``read_symbolic`` and ``write_symbolic`` send for the LIDs
-``[Ids.LID_OMS_STB_CLASSIC_BLOB, offset, size]``.
+``[Ids.LID_OMS_STB_CLASSIC_BLOB, offset, size]``. It also serves the symbols of
+blocks with variables (``register_db``) or symbols (``register_symbolic_db``),
+which is what reads and writes by name send; see `Browsing and access by name`_.
 
 Everything else is answered with an item error, never with a value:
 
-- an LID path that is not such a range,
+- an LID path that is neither such a range nor a symbol of the block,
 - a data block that is not registered,
 - a range that is not wholly inside the block,
 - a write whose value is not the size its address names.
@@ -102,6 +104,54 @@ Pass ``read_only=True`` to ``register_db``, ``register_raw_db`` or
 ``register_symbolic_db`` for a block that is write-protected in the device:
 every client write to it is answered with an item error and changes nothing,
 while ``DataBlock.write`` on the server side still works.
+
+Browsing and access by name
+---------------------------
+
+``browse()`` lists the variables of every block registered with ``register_db``,
+and ``read_value``, ``write_value``, ``read_tag``, ``write_tag`` and the catalog
+methods reach them by name, in plain, TLS and SessionKey sessions alike:
+
+.. code-block:: python
+
+   server.register_db(
+       1,
+       {
+           "temperature": ("Real", 0),
+           "running": ("Bool", 4),
+           "alarm": ("Bool", 4, 3),  # a Bool's third element is its bit, 0 to 7
+           "label": ("String", 6),
+       },
+       size=262,
+   )
+   # client.browse() lists DB1.temperature, DB1.running, DB1.alarm and DB1.label;
+   # client.write_value("DB1.alarm", True) sets bit 4.3 only.
+
+The emulator builds the block's type info from its variables, in the layout an
+S7-1500 (CPU 1512C-1 PN, FW V2.9) sends for a standard-access DB, and answers the
+EXPLORE of the type-info container with it. The variables are the members in the
+order they were given (or added with ``DataBlock.add_variable``), at the offsets
+given: nothing checks that they do not overlap. The types are Bool, Byte, Char,
+Word, Int, DWord, DInt, Real, LReal, USInt, UInt, UDInt, SInt, ULInt, LInt, LWord,
+String (a String[254], 256 bytes) and WString (a WString[254], 512 bytes); any
+other type name is refused with ``ValueError``. Arrays, structs, UDTs, DTL and
+the time types cannot be declared this way.
+
+A real S7-1500 sends a SymbolCRC per member; how it computes it is not known, so
+the emulator sends 0 unless ``DataBlock.variables[name].symbol_crc`` is set. The
+clients send SymbolCRC 0 with their named reads and writes anyway. No capture
+shows a Bool member at a bit other than 0: the bit goes where the type-info
+parser reads it, and ``browse()`` against real PLCs reports Bools on bits 1
+to 7 from there. ``tests/test_register_db_type_info.py`` rebuilds a captured
+type-info reply from these pieces byte for byte.
+
+For any other layout, ``register_symbolic_db`` serves a type-info reply captured
+from a real PLC as it is, with the LID path and offset of each symbol. The type
+objects generated for ``register_db`` blocks are added to its container, and a
+``register_db`` block whose type object the captured reply already holds is
+refused. A block without variables (``register_raw_db``, or ``register_db`` with
+none) has no type info, and ``browse()`` skips it. A ``read_only`` block refuses
+writes by name as it refuses writes by address.
 
 Block properties
 ----------------
