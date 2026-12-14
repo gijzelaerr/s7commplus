@@ -151,6 +151,14 @@ class TestDecoding:
 
         assert parse_block_properties(reply, DB40).number == 40
 
+    def test_a_relation_inside_the_block_is_stepped_over(self) -> None:
+        # A relation's target is four bytes of any value; read as tags, 0xA2 here would end the
+        # block (found by the lean-s7commplus differential fuzzer).
+        relation = bytes([ElementID.RELATION]) + encode_uint32_vlq(1) + bytes.fromhex("a2a3a100")
+        reply = _reply(relation, _attribute(Ids.BLOCK_BLOCK_NUMBER, NUMBER))
+
+        assert parse_block_properties(reply, DB40).number == 40
+
     def test_no_such_object(self) -> None:
         with pytest.raises(ValueError, match="no object 0x8A0E0001"):
             parse_block_properties(FULL_REPLY, 0x8A0E0001)

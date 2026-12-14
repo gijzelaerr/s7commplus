@@ -395,6 +395,10 @@ def _object_attributes(response: bytes, relation_id: int) -> tuple[int, _Attribu
                     raise ValueError(f"EXPLORE reply ends inside attribute {attribute}")
                 attributes.setdefault(attribute, (response[offset], response[offset + 1], offset))
                 offset += consumed
+            elif tag == ElementID.RELATION:
+                # a relation id and its target RID, which may hold any byte, an element tag too
+                _, consumed = decode_uint32_vlq(response, offset + 1)
+                offset += 1 + consumed + 4
             elif tag == ElementID.START_OF_OBJECT:
                 try:
                     _, offset = parse_object(response, offset)
