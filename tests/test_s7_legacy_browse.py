@@ -110,10 +110,11 @@ def test_return_value_survives_framing(value: bytes, enabled: bool, reassemble: 
     assert _parse_read_response(response) == [value[4:8]]
 
 
-def test_session_challenge_prefix_behavior_is_unchanged() -> None:
+def test_get_var_substreamed_reply_keeps_its_return_value() -> None:
+    """The V1 SessionKey profile reads a GetVarSubStreamed reply return value first; the classic layout strips a leading id."""
     payload = b"\x07\x00\x10\x02\x14" + bytes(range(20))
-    for enabled in (False, True):
-        assert _connection(enabled)._response_payload(FunctionCode.GET_VAR_SUBSTREAMED, payload) == payload[1:]
+    assert _connection(True)._response_payload(FunctionCode.GET_VAR_SUBSTREAMED, payload) == payload
+    assert _connection(False)._response_payload(FunctionCode.GET_VAR_SUBSTREAMED, payload) == payload[1:]
 
 
 def test_profile_does_not_hide_plc_read_errors() -> None:

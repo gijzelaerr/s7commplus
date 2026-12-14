@@ -1867,7 +1867,7 @@ class TestProtectionLevel:
         assert _parse_protection_level_response(self.RESPONSE) == AccessLevel.NO_ACCESS
 
     def test_parse_rejects_nonzero_return(self) -> None:
-        with pytest.raises(S7ConnectionError, match="return_value=4660"):
+        with pytest.raises(S7ConnectionError, match="return_value=0x1234"):
             _parse_protection_level_response(encode_uint32_vlq(0x1234))
 
     def test_parse_rejects_missing_pvalue(self) -> None:

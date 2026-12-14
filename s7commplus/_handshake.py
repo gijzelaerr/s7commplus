@@ -425,7 +425,7 @@ def _parse_protection_level_response(payload: bytes) -> int:
     try:
         return_value, offset = decode_uint64_vlq(payload, 0)
         if return_value != 0:
-            raise S7ConnectionError(f"GetVarSubStreamed for the protection level failed: return_value={return_value}")
+            raise S7ConnectionError(f"GetVarSubStreamed for the protection level failed: return_value=0x{return_value:X}")
 
         offset = _response_pvalue_offset(
             payload,
