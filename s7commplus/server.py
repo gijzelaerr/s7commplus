@@ -803,7 +803,7 @@ class S7CommPlusServer:
         """
         self._classic_handler = classic_handler
         self._data_blocks: dict[int, DataBlock] = {}
-        self._program_objects: dict[int, tuple[int, Optional[str]]] = {}
+        self._program_objects: dict[int, tuple[int, Optional[str], Optional[int]]] = {}
         self._type_info_reply: Optional[bytes] = None  # set by register_symbolic_db()
         self._explore_documents: dict[int, list[tuple[int, bytes]]] = {}
         self._cpu_state = CPUState.RUN
@@ -1053,7 +1053,7 @@ class S7CommPlusServer:
         self._type_info_reply = type_info_reply
         return db
 
-    def register_program_object(self, rid: int, class_id: int, name: Optional[str] = None) -> None:
+    def register_program_object(self, rid: int, class_id: int, name: Optional[str] = None, number: Optional[int] = None) -> None:
         """Register a program object other than a data block, such as an FB, an OB or a UDT.
 
         EXPLORE replies list it after the data blocks, with its name as the only
@@ -1064,6 +1064,7 @@ class S7CommPlusServer:
             class_id: ClassId of the object, e.g. `Ids.FB_CLASS_RID`.
             name: ObjectVariableTypeName; None sends the object without a name, as a PLC
                 does for some system objects.
+            number: Block.BlockNumber, sent as a UInt as an S7-1500 sends it; None leaves it out.
 
         Raises:
             ValueError: If the object is a data block; register those with :meth:`register_db`.
@@ -1074,7 +1075,7 @@ class S7CommPlusServer:
         """
         if class_id == Ids.DB_CLASS_RID:
             raise ValueError("Data blocks must be registered with register_db() instead")
-        self._program_objects[rid] = (class_id, name)
+        self._program_objects[rid] = (class_id, name, number)
 
     def add_explore_document(self, rid: int, attribute: int, dictionary: int, xml: str) -> None:
         """Attach an XML document, compressed against a preset dictionary, to an object in the EXPLORE reply of the program.
@@ -2296,6 +2297,11 @@ class S7CommPlusServer:
             Ids.BLOCK_DATA_MODIFIED: bytes([0x00, DataType.ULINT]) + encode_uint64_vlq(db.data_modified_ns),
             Ids.BLOCK_LAST_LOADED: encode_timestamp_pvalue(db.last_loaded_ns),
             _UNKNOWN_BLOCK_TIMESTAMP: encode_timestamp_pvalue(db.last_loaded_ns + 10**8),
+            # a global DB's own type info, as an S7-1500 sends it, unless a captured one is registered
+            Ids.DB_TYPE_INFO_RID: encode_pvalue_typed(
+                DataType.RID,
+                struct.pack(">I", db.type_info_rid if db.type_info_rid is not None else _TYPE_INFO_RID_BASE | db.number),
+            ),
         }
         if db.titles:
             attributes[Ids.AS_OBJECT_ES_TITLE] = encode_pvalue_sparse_wstrings({lcid + 1: t for lcid, t in db.titles.items()})
@@ -2313,10 +2319,13 @@ class S7CommPlusServer:
 
     def _program_object(self, rid: int) -> bytes:
         """A registered program object, with its name and its documents as attributes."""
-        class_id, name = self._program_objects[rid]
+        class_id, name, number = self._program_objects[rid]
         obj = _start_of_object(rid, class_id)
         if name is not None:
             obj += _name_attribute(name)
+        if number is not None:
+            obj += bytes([ElementID.ATTRIBUTE]) + encode_uint32_vlq(Ids.BLOCK_BLOCK_NUMBER)
+            obj += bytes([0x00, DataType.UINT]) + struct.pack(">H", number)
         return obj + self._document_attributes(rid) + bytes([ElementID.TERMINATING_OBJECT])
 
     def _document_attributes(self, rid: int) -> bytes:

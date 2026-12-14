@@ -48,7 +48,7 @@ from .alarm import (
     parse_alarm_notification,
 )
 from .blob_decompressor import find_and_decompress
-from .block_properties import BLOCK_PROPERTY_ATTRIBUTES, BlockProperties, parse_block_properties
+from .block_properties import BLOCK_PROPERTY_ATTRIBUTES, BLOCK_TYPE_CLASSES, BlockProperties, parse_block_properties
 from .comments import CommentCollector, Comments, collect_comments
 from .codec import (
     decode_pvalue_to_bytes,
@@ -2123,22 +2123,33 @@ class S7CommPlusClient(_ClientMethods):
         payload = self.explore(Ids.NATIVE_THE_PLC_PROGRAM_RID, CommentCollector.ATTRIBUTES)
         return collect_comments(payload, max_comments=max_comments, max_depth=max_depth)
 
-    def block_properties(self, block: str | int) -> BlockProperties:
-        """Read the properties TIA Portal shows for a data block: sizes, times, title, comment and header.
+    def block_properties(self, block: str | int, block_type: str = "DB") -> BlockProperties:
+        """Read the properties TIA Portal shows for a block: sizes, times, title, comment and header.
 
-        .. warning:: This method is **experimental** and may change. Verified on three S7-1500
-           (FW V1.8 without TLS, FW V2.9 and FW V3.0 over TLS) for data blocks only.
+        .. warning:: This method is **experimental** and may change. Verified on S7-1500 only:
+           data blocks on FW V1.8 without TLS, FW V2.9 and FW V3.0 over TLS; FBs, FCs and a
+           program-cycle OB on FW V1.8 without TLS and FW V2.9 over TLS.
 
-        Sends one EXPLORE of the block. A name is first looked up with `list_datablocks`,
-        which sends one more.
+        Sends one EXPLORE of the block. A data block given by name is first looked up with
+        `list_datablocks`, and an FB, FC or OB, by name or number, with `program_objects`;
+        each sends one more.
+
+        For a data block, `BlockProperties.db_kind` says whether it is a global DB, the instance
+        DB of an FB or a DB typed with a UDT, and `BlockProperties.db_type_name` names that FB or UDT.
+
+        An OB is found only if its ClassId is that of a program-cycle OB (2647, seen on a PLC) or
+        a cyclic-interrupt OB (2640, unverified); other OBs raise `KeyError`.
 
         Example::
 
             props = client.block_properties("Data_block_1")
             print(props.number, props.load_memory, props.last_loaded, props.title.get("en-US"))
+            print(props.db_kind, props.db_type_name)  # e.g. "instance" and "Motor"
+            fb = client.block_properties(60, block_type="FB")
 
         Args:
-            block: The data block's name, or its number.
+            block: The block's name, or its number.
+            block_type: ``"DB"`` (the default), ``"FB"``, ``"FC"`` or ``"OB"``.
 
         Returns:
             The block's properties; see `BlockProperties` for what each field holds.
@@ -2147,17 +2158,19 @@ class S7CommPlusClient(_ClientMethods):
             NotImplementedError: On a V1 SessionKey session other than the S7-1500 profile
                 (``legacy_s7_1500``), whose EXPLORE carries no attribute list.
             TypeError: If `block` is neither a name nor a number.
-            ValueError: If the number is not 1 to 65535, or the reply is truncated or malformed.
-            KeyError: If no data block has that name.
+            ValueError: If `block_type` is not one of those, the number is not 1 to 65535, or the
+                reply is truncated or malformed.
+            KeyError: If no block of that type has that name, or no FB, FC or OB has that number.
             S7ReturnValueError: If the PLC answers with a non-zero ReturnValue, e.g. for a DB that does not exist.
         """
         connection = self._require_connected()
         if connection._session_key is not None and not connection.legacy_s7_1500:
             raise NotImplementedError("block_properties() is not supported on V1 SessionKey sessions")
-        if isinstance(block, str):
-            rid = _datablock_rid(block, self.list_datablocks())
+        _check_block(block, block_type)
+        if block_type == "DB":
+            rid = _block_rid(block, block_type, self.list_datablocks() if isinstance(block, str) else ())
         else:
-            rid = _datablock_rid(block, ())
+            rid = _block_rid(block, block_type, self.program_objects())
         payload = _build_explore_request(rid, list(BLOCK_PROPERTY_ATTRIBUTES))
         response = connection.send_request(FunctionCode.EXPLORE, payload, integrity_tail=5, reassemble=True)
         parse_or_raise_for_return_value(response, f"Block properties of 0x{rid:08X}")
@@ -3198,24 +3211,44 @@ _PROGRAM_TREE_EXPLORE = _build_explore_request(
 )
 
 
-def _datablock_rid(block: str | int, blocks: Iterable[ProgramObject]) -> int:
-    """The RID of a data block given by number, or by name among `blocks`.
+def _check_block(block: str | int, block_type: str) -> None:
+    """Check the arguments of block_properties() before anything is sent.
 
     Raises:
         TypeError: If `block` is neither a name nor a number.
-        ValueError: If the number is not 1 to 65535.
-        KeyError: If no data block in `blocks` has that name.
+        ValueError: If `block_type` is not DB, FB, FC or OB, or the number is not 1 to 65535.
     """
+    if block_type not in BLOCK_TYPE_CLASSES:
+        raise ValueError(f"Block type {block_type!r} is not one of {', '.join(BLOCK_TYPE_CLASSES)}")
     if isinstance(block, bool) or not isinstance(block, (int, str)):
-        raise TypeError(f"Expected a data block name or number, got {type(block).__name__}")
-    if isinstance(block, int):
-        if not 0 < block <= 0xFFFF:
-            raise ValueError(f"Data block number {block} is not 1 to 65535")
-        return Ids.DB_ACCESS_AREA_BASE | block
-    for obj in blocks:
-        if obj.is_datablock and obj.name == block:
+        raise TypeError(f"Expected a block name or number, got {type(block).__name__}")
+    if isinstance(block, int) and not 0 < block <= 0xFFFF:
+        label = "Data block" if block_type == "DB" else block_type
+        raise ValueError(f"{label} number {block} is not 1 to 65535")
+
+
+def _block_rid(block: str | int, block_type: str, objects: Iterable[ProgramObject]) -> int:
+    """The RID of a block given by name or number among `objects`; a data block by number needs none.
+
+    The arguments are those `_check_block` accepted.
+
+    Raises:
+        KeyError: If no block of that type in `objects` has that name or number.
+    """
+    if block_type == "DB":
+        if isinstance(block, int):
+            return Ids.DB_ACCESS_AREA_BASE | block
+        for obj in objects:
+            if obj.is_datablock and obj.name == block:
+                return obj.rid
+        raise KeyError(f"No data block named {block!r}")
+    # FBs sit in more than one RID area (FB 700 of a test program in 0x8A20, others in 0x8A12),
+    # so their RID is looked up, not built from the number
+    classes = BLOCK_TYPE_CLASSES[block_type]
+    for obj in objects:
+        if obj.class_id in classes and (obj.name == block if isinstance(block, str) else obj.block_number == block):
             return obj.rid
-    raise KeyError(f"No data block named {block!r}")
+    raise KeyError(f"No {block_type} named {block!r}" if isinstance(block, str) else f"No {block_type} numbered {block}")
 
 
 def _parse_explore_datablocks(response: bytes) -> list[ProgramObject]:

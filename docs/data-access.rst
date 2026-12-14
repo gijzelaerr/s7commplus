@@ -338,7 +338,7 @@ V1 SessionKey sessions raise ``NotImplementedError``.
 Block properties
 ----------------
 
-``block_properties`` reads what TIA Portal shows in a data block's "Properties"
+``block_properties`` reads what TIA Portal shows in a block's "Properties"
 dialog, by the block's name or number, and returns a
 :class:`~s7commplus.BlockProperties`: name, number, programming language, load
 and work memory in bytes, when the block, its interface and its data were last
@@ -352,14 +352,38 @@ project language, and the header's author, family, user-defined ID and version.
    print(props.number, props.load_memory, props.work_memory)
    print(props.last_loaded, props.title.get("en-US"), props.comment)
 
+   fb = client.block_properties("Motor", block_type="FB")  # or block_type="FC" / "OB", by name or number
+
+A number means a data block unless ``block_type`` says otherwise. ``block_type``
+on the result is ``"DB"``, ``"FB"``, ``"FC"`` or ``"OB"``. Only a program-cycle OB
+has been seen on a PLC; an OB of another class than that or a cyclic-interrupt OB
+is not found (``KeyError``).
+
+For a data block, ``db_kind`` says what kind it is, a
+:class:`~s7commplus.DataBlockKind`: ``"global"``, ``"instance"`` (the instance DB of
+an FB) or ``"udt"`` (a DB typed with a PLC data type). ``db_type_name`` and
+``db_type_number`` name that FB or UDT. They come from the ``DatablockType`` element
+of the block's IdentES document; a document without one falls back to the type-info
+RID in ``type_info_rid``. Technology object DBs, system DBs and the instance DB of a
+system FB have not been seen on a PLC yet, so they read as ``"unknown"``, with the
+PLC's own name for the kind in ``datablock_type``.
+
+.. code-block:: python
+
+   db = client.block_properties("Motor_DB")
+   if db.db_kind == "instance":
+       print(f"instance DB of FB{db.db_type_number} {db.db_type_name}")
+
 Titles and comments are keyed by language tag (``"en-US"``, ``"de-DE"``); a
 language not in the built-in table is keyed by its Windows LCID as a string. A
 field is ``None`` when the PLC does not send it. TIA's "Created on" date is not
 among the attributes the PLC sends, so it is not available.
 
-It sends one EXPLORE of the block, and a name is first looked up with
-``list_datablocks``. The method is experimental: it was checked against two
-S7-1500, FW V2.9 and FW V3.0 over TLS, for data blocks only. On a V1 SessionKey
+It sends one EXPLORE of the block. A data block's name is first looked up with
+``list_datablocks``, and an FB, FC or OB, by name or number, with
+``program_objects``. The method is experimental: it was checked against S7-1500
+only, data blocks on FW V1.8 without TLS, FW V2.9 and FW V3.0 over TLS, and FBs,
+FCs and a program-cycle OB on FW V1.8 and FW V2.9. On a V1 SessionKey
 session without the S7-1500 profile (``legacy_s7_1500``) it raises
 ``NotImplementedError``.
 

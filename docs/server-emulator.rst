@@ -167,7 +167,13 @@ listing), ``load_memory`` (``None``: the data size plus 4096), the times
 ``code_modified_ns``, ``interface_modified_ns``, ``data_modified_ns`` and
 ``last_loaded_ns`` (nanoseconds since 1970 UTC), ``titles`` and ``comments`` (texts
 by Windows LCID, e.g. ``{1033: "Recipe data"}``) and ``ident_es`` (the IdentES
-document, or ``None`` to leave it out). The work memory is the data size.
+document, or ``None`` to leave it out). The work memory is the data size, and the
+type-info RID (attribute 7833) that of a global DB, ``0x92000000 | number``, or the
+``type_info_rid`` of a block registered with ``register_symbolic_db``.
+
+``register_program_object`` takes a ``number``, sent as the object's block number,
+so that ``block_properties`` finds an FB, FC or OB by number too; an EXPLORE of
+such an object returns only its name and number.
 
 .. code-block:: python
 
