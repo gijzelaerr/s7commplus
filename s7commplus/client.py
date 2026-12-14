@@ -2128,6 +2128,9 @@ class S7CommPlusClient(_ClientMethods):
         For a data block, `BlockProperties.db_kind` says whether it is a global DB, the instance
         DB of an FB or a DB typed with a UDT, and `BlockProperties.db_type_name` names that FB or UDT.
 
+        An OB is found only if its ClassId is that of a program-cycle OB (2647, seen on a PLC) or
+        a cyclic-interrupt OB (2640, unverified); other OBs raise `KeyError`.
+
         Example::
 
             props = client.block_properties("Data_block_1")

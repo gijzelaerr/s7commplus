@@ -28,12 +28,14 @@ attributes, its title and comment in a single language.
 
 Function blocks, functions and organization blocks answer with the same attributes, except
 7833: seen on a CPU 1512SP F-1 PN FW V1.8.4 (S7CommPlus V1 with SessionKey) and a CPU 1511-1 PN
-FW V2.9.9 (TLS) for an FB and an FC in SCL, STL and FBD and for a program-cycle OB. Their RIDs are
+FW V2.9.9 (TLS) for FBs and FCs in SCL, STL and FBD and for a program-cycle OB (ClassId 2647, the
+only OB class seen; 2640 is taken as an OB too, unverified, and an OB of another class has no
+`BlockProperties.block_type`). Their RIDs are
 not ``area | number``: an FB numbered 700 sat in another area than FB 60, so the clients find
 them by name or number in the program first.
 
 How a data block is told apart, from the same two PLCs, every DB of a test program
-(33 global, 2 typed with a UDT, 3 instance DBs):
+(32 global, 2 typed with a UDT, 3 instance DBs):
 
 =========================  =====================================  ===============================
 Kind                       IdentES ``DatablockType``              Attribute 7833
@@ -46,7 +48,9 @@ typed with a UDT           ``type="DBOfType" oftype="UDT"``       ``0x91FDxxxx``
 The ``DatablockType`` element decides, and names the FB or UDT (``ofname``, ``ofnumber``); 7833
 is used only when the document has no such element. Technology object DBs, system DBs and the
 instance DB of a system FB were not seen, so they come out as `DataBlockKind.UNKNOWN`, with
-`BlockProperties.datablock_type` still holding the document's value.
+`BlockProperties.datablock_type` still holding the document's value. The two UDT-typed DBs
+were an optimized (``0x91FD``) and a standard (``0x91FF``) DB of the same UDT, so those two
+areas rest on one UDT.
 
 The reply also carries an attribute 8201, a Timestamp about 0.1 s after the last
 load, whose meaning is unknown; it is not decoded.

@@ -384,7 +384,8 @@ class Ids(IntEnum):
     BLOCK_LAST_LOADED = 8067
     # A data block's type info, a RID: the same RID a read of the DB's LID 1 returns.
     # 0x9200xxxx (xxxx the DB's own number) for a global DB, 0x9300xxxx for an instance
-    # DB, 0x91FDxxxx or 0x91FFxxxx for a DB typed with a UDT. Source: EXPLORE replies
+    # DB, 0x91FDxxxx or 0x91FFxxxx for a DB typed with a UDT (an optimized and a
+    # standard DB of one UDT, so seen once each). Source: EXPLORE replies
     # of every DB of a test program on a CPU 1512SP F-1 PN FW V1.8.4 and a CPU 1511-1 PN
     # FW V2.9.9, compared with LID 1 reads and the DBs' IdentES DatablockType. FBs, FCs
     # and OBs do not send it. Ids.cs does not name it.

@@ -355,7 +355,9 @@ project language, and the header's author, family, user-defined ID and version.
    fb = client.block_properties("Motor", block_type="FB")  # or block_type="FC" / "OB", by name or number
 
 A number means a data block unless ``block_type`` says otherwise. ``block_type``
-on the result is ``"DB"``, ``"FB"``, ``"FC"`` or ``"OB"``.
+on the result is ``"DB"``, ``"FB"``, ``"FC"`` or ``"OB"``. Only a program-cycle OB
+has been seen on a PLC; an OB of another class than that or a cyclic-interrupt OB
+is not found (``KeyError``).
 
 For a data block, ``db_kind`` says what kind it is, a
 :class:`~s7commplus.DataBlockKind`: ``"global"``, ``"instance"`` (the instance DB of
