@@ -207,7 +207,7 @@ def _integrity_id_follows_body(family: Optional[KeyFamily], function_code: int) 
     ``00 00 04 01 05 00000000`` (return value 0, UDInt 1, IntegrityId 5, fill),
     and a CPU 1211C FW V4.5.2, a CPU 1512SP F-1 PN FW V1.8.4 and a CPU 1511-1 PN
     FW V2.9.9 end every captured one with the IntegrityId and four zero bytes
-    (lean-s7commplus docs/plans/implementation.md, "Captured on 2026-12-06";
+    (s7commplus-lean docs/plans/implementation.md, "Captured on 2026-12-06";
     the id is the request's id plus the sequence number, "Reply IntegrityId
     values"). Read as a leading IntegrityId, a short non-zero return value was
     dropped and the reply's IntegrityId reported in its place.

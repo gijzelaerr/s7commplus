@@ -163,7 +163,7 @@ class TestSubscriptionNotification:
     @pytest.mark.parametrize("flags", [0x10, 0x20, 0x40])
     def test_blob_array_is_not_read_as_a_scalar_blob(self, flags: int) -> None:
         # An empty array or sparse array of BLOBs starts like a scalar BLOB with root id 0
-        # (found by the lean-s7commplus differential fuzzer); its own layout is read.
+        # (found by the s7commplus-lean differential fuzzer); its own layout is read.
         data = bytearray([Opcode.NOTIFICATION]) + struct.pack(">IHHH", 0x70400025, 4, 0, 0) + bytes([3, 9, 1])
         data += b"\x92" + struct.pack(">I", 2) + bytes([flags, DataType.BLOB, 0x00])
         data += b"\x92" + struct.pack(">I", 3) + bytes([0, DataType.USINT, 0x2A])

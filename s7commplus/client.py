@@ -3094,7 +3094,7 @@ def _build_explore_payload_v3(explore_id: int, sequence: int = 10) -> bytes:
 
 
 # The flags of a scalar PValue: 0x00, or 0x80, which a CPU 1512SP F-1 PN FW V1.8.4 sets on every
-# value of a read reply (``00 01 80 14 00 04 ...``, lean-s7commplus Tests.lean, gijzelaerr/lean-s7commplus#42);
+# value of a read reply (``00 01 80 14 00 04 ...``, s7commplus-lean Tests.lean, gijzelaerr/s7commplus-lean#42);
 # ArrayKind.from_flags ignores that bit too. Not seen on the CPU execution unit's attributes.
 _SCALAR_FLAGS = (0x00, 0x80)
 

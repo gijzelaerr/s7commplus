@@ -1317,7 +1317,7 @@ class TestServerResponseIntegrityId:
     def test_v2_db_read_and_write_responses_match_a_tls_capture(self) -> None:
         """The tails a CPU 1511-1 PN FW V2.9.9 sent over TLS: `00 00 05 00000000` and `00 00 06 00000000`.
 
-        The read had read id 1 at sequence 4 (lean-s7commplus `tlsReplyIntegrityId`). The
+        The read had read id 1 at sequence 4 (s7commplus-lean `tlsReplyIntegrityId`). The
         log does not record the write's sequence number; write id 0 at sequence 6 gives 6.
         """
         server = S7CommPlusServer(protocol_version=ProtocolVersion.V2)

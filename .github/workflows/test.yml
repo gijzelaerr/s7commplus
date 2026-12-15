@@ -62,10 +62,10 @@ jobs:
           assert all(item in names for item in required);
           assert any(item.startswith('s7commplus/zlib_dicts/') and item.endswith('.xml') for item in names)"
 
-  # Differential checks against lean-s7commplus, the Lean model with machine-checked codec
+  # Differential checks against s7commplus-lean, the Lean model with machine-checked codec
   # properties: its client runs against this emulator, and its fuzzer feeds the same random
   # frames to both decoders (an accepted frame must decode to the same value in both). This is
-  # evidence, not a proof of the Python code. Re-pin when lean-s7commplus changes.
+  # evidence, not a proof of the Python code. Re-pin when s7commplus-lean changes.
   lean-conformance:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -73,13 +73,13 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
         with:
-          repository: gijzelaerr/lean-s7commplus
+          repository: gijzelaerr/s7commplus-lean
           ref: b49f2c2c802b0ce11374f96669d5537e8aa7890c
-          path: lean-s7commplus
+          path: s7commplus-lean
           persist-credentials: false
       - uses: leanprover/lean-action@v1
         with:
-          lake-package-directory: lean-s7commplus
+          lake-package-directory: s7commplus-lean
           build-args: lean-s7commplus-cli lean-s7commplus-decode
           test: false
           lint: false
@@ -88,11 +88,11 @@ jobs:
           python-version: "3.13"
       - run: python -m pip install .
       - name: Lean client against this emulator
-        working-directory: lean-s7commplus
+        working-directory: s7commplus-lean
         run: python integration/run.py
       - name: Differential fuzzer against this package's decoders
-        working-directory: lean-s7commplus
+        working-directory: s7commplus-lean
         run: python integration/fuzz.py
       - name: Conformance corpus against this package's decoders
-        working-directory: lean-s7commplus
+        working-directory: s7commplus-lean
         run: python integration/conformance.py check-python

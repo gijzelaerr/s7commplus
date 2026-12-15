@@ -93,7 +93,7 @@ _ACCESS_DENIED_RETURN_VALUE = 0xAFF483000269FF9C
 # How a real PLC refuses a wrong legitimation answer over TLS. Legacy exchange: a CPU
 # 1512SP F-1 PN FW V4.1.6 configured as V3.0 answered a wrong password with
 # SERVICE_SESSION_DELEGITIMATED (22), generic SESSION_DELEGITIMATED (25), on 2026-12-06
-# (lean-s7commplus docs/COMPLETENESS.md, H2). The 16 bits after 0x99 differed between
+# (s7commplus-lean docs/COMPLETENESS.md, H2). The 16 bits after 0x99 differed between
 # PLCs (0x06A5 on a CPU 1512C-1 PN, #34), so only the codes are fixed.
 _LEGACY_LEGITIMATION_REFUSED = 0x2605990007CD0016
 # New exchange: the security subsystem's ACCESS_DENIED, with which a CPU 1211C FW V4.7
@@ -680,7 +680,7 @@ class DataBlock:
         """The PValue a symbolic read of ``lids`` returns, or None when this block has no such symbol."""
         # Unverified: no capture shows the PValue types of these replies (RID for LID 1, the symbol's
         # own type otherwise); the clients use only the value bytes. A STRING or WSTRING goes out as
-        # a PLC sends it: a USINT or UINT array of [max length, length, characters...] (lean-s7commplus
+        # a PLC sends it: a USINT or UINT array of [max length, length, characters...] (s7commplus-lean
         # Tests.lean, testArrayFlag80: a CPU 1512SP F-1 PN FW V1.8.4, which also sets flag 0x80).
         type_info_rid = self.type_info_rid if self.type_info_rid is not None else self.generated_type_info_rid
         if lids == (1,) and type_info_rid is not None:
@@ -1468,7 +1468,7 @@ class S7CommPlusServer:
             # A CPU 1512SP F-1 PN FW V1.8.4 and a CPU 1511-1 PN FW V2.9.9 (key family 00)
             # end every captured GetMultiVariables, SetMultiVariables, SetVariable and
             # GetVarSubstreamed reply with the IntegrityId and four zero bytes, after the
-            # body, which starts with the return value (2026-12-06, lean-s7commplus
+            # body, which starts with the return value (2026-12-06, s7commplus-lean
             # docs/plans/implementation.md, "Captured on 2026-12-06"). A CPU 1512SP F-1 PN
             # FW V2.6 answered a write with `00 14 00000000` (_integrity_id_follows_body).
             # The SetVariable reply already ends with its fill; the others end with the
@@ -1496,7 +1496,7 @@ class S7CommPlusServer:
             # body, in place of the legacy zero id, then four zero bytes:
             # `00 00 06 00000000` for a write that landed (#136). A CPU 1211C
             # FW V4.5.2 ends its write replies the same way (2026-12-06,
-            # lean-s7commplus docs/plans/implementation.md).
+            # s7commplus-lean docs/plans/implementation.md).
             response = response[:-1] + encode_uint32_vlq(response_integrity_id) + bytes(4)
         elif v1_after_body and func_code == FunctionCode.SET_VARIABLE and self._is_s7_1200_key():
             # A CPU 1211C FW V4.5.2 (key family 01) sends the return value, the
@@ -1863,7 +1863,7 @@ class S7CommPlusServer:
         """Handle CreateObject: a subscription in the session's container, else a new session.
 
         A new session goes through `_handle_create_object`, with the signature it always
-        had (subclasses override it, e.g. lean-s7commplus's TLS integration server); the
+        had (subclasses override it, e.g. s7commplus-lean's TLS integration server); the
         container is taken from its reply's second object id.
         """
         try:
@@ -2978,7 +2978,7 @@ _ITEM_ERROR = 0x8104
 
 #: V2+ (TLS) replies whose IntegrityId a real PLC follows with four zero bytes, as a
 #: request's. Over TLS a CPU 1511-1 PN FW V2.9.9 ended a DB read reply `... 00 00 05 00 00 00 00`
-#: and a DB write reply `00 00 06 00 00 00 00` (2026-11-29; recorded in lean-s7commplus
+#: and a DB write reply `00 00 06 00 00 00 00` (2026-11-29; recorded in s7commplus-lean
 #: tls/LeanS7CommPlusTls/Client.lean, whose TLS client requires the four bytes and also read
 #: and wrote a CPU 1512SP F-1 PN FW V3.0.3). Other V2 replies are not changed: no TLS capture.
 _V2_FILLED_REPLIES = frozenset({FunctionCode.GET_MULTI_VARIABLES, FunctionCode.SET_MULTI_VARIABLES})
@@ -2999,13 +2999,13 @@ _FAMILY_00_FILLED_REPLIES = frozenset(
 # -- Reply IntegrityId values --
 #
 # A real PLC answers a request that carries an IntegrityId with the request's id plus the
-# request's sequence number (mod 2**32). lean-s7commplus found this on about 1,500 captured
+# request's sequence number (mod 2**32). s7commplus-lean found this on about 1,500 captured
 # keyed replies (s7-testlab, 2026-11-28 to 2026-12-07: Lean, s7commplus and TIA Portal
 # sessions with a CPU 1211C FW V4.5.2 (key family 01), a CPU 1512SP F-1 PN FW V2.6.1 and
 # V1.8.4 and a CPU 1511-1 PN FW V2.9.9 (key family 00), and the CPU 1214C FW V4.2 fixture),
 # for GetMultiVariables, SetMultiVariables, SetVariable, GetVarSubStreamed, EXPLORE (refusals
 # included), the family-01 legitimation (SetVarSubStreamed), GetLink and DeleteObject; see
-# `replyIntegrityId` in lean-s7commplus LeanS7CommPlus/KeyedSession.lean and its
+# `replyIntegrityId` in s7commplus-lean LeanS7CommPlus/KeyedSession.lean and its
 # docs/plans/implementation.md, "Reply IntegrityId values". Over TLS only a read reply is
 # captured (CPU 1511-1 PN FW V2.9.9: read id 1 at sequence 4 answered with 5). The emulator
 # applies the same rule where no capture covers a reply: every other TLS reply, CreateObject
@@ -3068,7 +3068,7 @@ def _object_qualifier_key_offset(request_data: bytes, offset: int) -> int:
 def _legitimation_integrity_id(request_data: bytes) -> Optional[int]:
     """The IntegrityId of the legitimation write (SetVarSubStreamed of a BLOB to address 1846).
 
-    Its layout (`_build_v1_legitimation_payload`, lean-s7commplus `legitimatePayload`): the
+    Its layout (`_build_v1_legitimation_payload`, s7commplus-lean `legitimatePayload`): the
     object id, ``20 04 01``, the address, an ObjectQualifier, the BLOB, the id and four fill
     bytes. The BLOB's last byte may have its high bit set, so the id is read forwards from
     the BLOB's end. Both clients send a fixed-width key qualifier; a VLQ one is accepted too.
