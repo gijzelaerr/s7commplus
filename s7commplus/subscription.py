@@ -170,7 +170,9 @@ class SubscriptionRegistry:
         self._states: dict[int, _SubscriptionState] = {}
         self._orphans: deque[SubscriptionNotification] = deque(maxlen=orphan_queue_size)
         self._retired_ids: set[int] = set()
-        self._restorable: dict[int, SubscriptionSpec] = {}
+        # In the order they were lost. Ids are per session: one waiting from an earlier
+        # session can equal the id of a live one, so this is not keyed by id.
+        self._restorable: list[SubscriptionSpec] = []
         self.unmatched_notifications = 0
 
     def register(
@@ -201,7 +203,7 @@ class SubscriptionRegistry:
 
     def unregister(self, subscription_id: int) -> None:
         self._states.pop(subscription_id, None)
-        self._restorable.pop(subscription_id, None)
+        self._restorable = [spec for spec in self._restorable if spec.subscription_id != subscription_id]
         self._retired_ids.add(subscription_id)
         self._orphans = deque(
             (notification for notification in self._orphans if notification.subscription_id != subscription_id),
@@ -211,11 +213,12 @@ class SubscriptionRegistry:
     def clear(self) -> None:
         """Drop every subscription, remembering the live ones so ``resubscribe()`` can recreate them.
 
-        A second clear with nothing live keeps what the first remembered.
+        What an earlier clear remembered and ``resubscribe()`` could not restore yet stays
+        remembered, also when other subscriptions are live.
         """
         if self._states:
-            self._restorable = {
-                subscription_id: SubscriptionSpec(
+            self._restorable += [
+                SubscriptionSpec(
                     subscription_id,
                     tuple(state.items.values()),
                     state.cycle_ms,
@@ -225,7 +228,7 @@ class SubscriptionRegistry:
                     tuple(state.callbacks),
                 )
                 for subscription_id, state in self._states.items()
-            }
+            ]
         self._states.clear()
         self._orphans.clear()
         self._retired_ids.clear()
@@ -233,10 +236,13 @@ class SubscriptionRegistry:
     @property
     def pending_restore(self) -> tuple[SubscriptionSpec, ...]:
         """Subscriptions lost with the last session and not yet recreated."""
-        return tuple(self._restorable.values())
+        return tuple(self._restorable)
 
     def mark_restored(self, old_subscription_id: int) -> None:
-        self._restorable.pop(old_subscription_id, None)
+        for index, spec in enumerate(self._restorable):
+            if spec.subscription_id == old_subscription_id:
+                del self._restorable[index]
+                return
 
     def forget_pending_restore(self) -> None:
         """Give up on recreating the subscriptions lost with the last session."""

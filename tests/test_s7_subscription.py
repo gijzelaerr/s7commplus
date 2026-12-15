@@ -697,3 +697,33 @@ async def test_async_queued_notification_survives_a_session_key_renewal() -> Non
     notification = await client.receive_subscription_notification(subscription_id, timeout=1)
     assert notification.subscription_id == subscription_id
     assert client._connection._connected
+
+
+class TestPendingRestoreAcrossSessions:
+    # Found by the TLA+ model tla/Resubscribe.tla in s7commplus-lean: a subscription that
+    # resubscribe() could not restore was forgotten when the next session, with other
+    # subscriptions live, ended too.
+    @staticmethod
+    def _register(registry: SubscriptionRegistry, subscription_id: int, access: str) -> None:
+        item = SubscriptionItem.from_access_sequence(access)
+        registry.register(subscription_id, [item], change_counter=1, credit_limit=-1, credit_step=0, queue_size=2)
+
+    def test_a_subscription_still_waiting_survives_the_next_session_ending(self) -> None:
+        registry = SubscriptionRegistry()
+        self._register(registry, 0x70400025, "8A0E0007.A")
+        registry.clear()  # the first session ends; resubscribe() is refused for it
+        self._register(registry, 0x70400026, "8A0E0007.B")  # a subscription of the second session
+        registry.clear()  # the second session ends
+
+        assert [spec.subscription_id for spec in registry.pending_restore] == [0x70400025, 0x70400026]
+
+    def test_an_id_reused_by_the_next_session_keeps_both(self) -> None:
+        registry = SubscriptionRegistry()
+        self._register(registry, 0x70400025, "8A0E0007.A")
+        registry.clear()
+        self._register(registry, 0x70400025, "8A0E0007.B")  # the PLC reuses the id
+        registry.clear()
+
+        assert [spec.items[0].lids for spec in registry.pending_restore] == [(0xA,), (0xB,)]
+        registry.mark_restored(0x70400025)
+        assert [spec.items[0].lids for spec in registry.pending_restore] == [(0xB,)]
