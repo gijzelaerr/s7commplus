@@ -202,8 +202,10 @@ class SubscriptionRegistry:
         self._orphans = retained
 
     def unregister(self, subscription_id: int) -> None:
-        self._states.pop(subscription_id, None)
-        self._restorable = [spec for spec in self._restorable if spec.subscription_id != subscription_id]
+        # Ids are per session: a live subscription's id can equal the old id of one still
+        # waiting for resubscribe(), which deleting the live one must not forget.
+        if self._states.pop(subscription_id, None) is None:
+            self._restorable = [spec for spec in self._restorable if spec.subscription_id != subscription_id]
         self._retired_ids.add(subscription_id)
         self._orphans = deque(
             (notification for notification in self._orphans if notification.subscription_id != subscription_id),
@@ -238,9 +240,14 @@ class SubscriptionRegistry:
         """Subscriptions lost with the last session and not yet recreated."""
         return tuple(self._restorable)
 
-    def mark_restored(self, old_subscription_id: int) -> None:
+    def mark_restored(self, restored: int | SubscriptionSpec) -> None:
+        """Stop remembering a subscription that ``resubscribe()`` recreated.
+
+        Pass the spec from ``pending_restore``: two waiting subscriptions from different
+        sessions can have the same old id, and an id names the earliest of them.
+        """
         for index, spec in enumerate(self._restorable):
-            if spec.subscription_id == old_subscription_id:
+            if spec is restored if isinstance(restored, SubscriptionSpec) else spec.subscription_id == restored:
                 del self._restorable[index]
                 return
 

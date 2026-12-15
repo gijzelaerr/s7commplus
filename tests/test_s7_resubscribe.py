@@ -159,6 +159,50 @@ def test_resubscribe_without_a_connection_fails_per_subscription_and_keeps_them_
     assert [spec.subscription_id for spec in client._subscriptions.pending_restore] == [first]
 
 
+# Ids are per session: a subscription still waiting from an earlier session can share its
+# old id with one lost in the next session. Found by trace validation of the TLA+ model
+# Resubscribe.tla (s7commplus-lean tla/trace/resubscribe.py) against the registry.
+
+
+def _pending_lids(client: Any) -> list[tuple[int, ...]]:
+    return [spec.items[0].lids for spec in client._subscriptions.pending_restore]
+
+
+def test_sync_resubscribe_restores_the_right_one_of_two_waiting_with_the_same_old_id() -> None:
+    client, _ = _sync_client(_created(OLD_FIRST))
+    client.create_subscription(["8A0E0007.A"])
+    client.disconnect()
+    client._connection = _sync_client(_rejected(), _created(OLD_FIRST))[1]
+    assert client.resubscribe().restored == {}  # A is refused and stays pending
+    client.create_subscription(["8A0E0007.B"])  # the PLC hands B the id A had
+    client.disconnect()
+    assert _pending_lids(client) == [(0xA,), (0xB,)]
+
+    client._connection = _sync_client(_rejected(), _created(NEW_SECOND))[1]
+    client.resubscribe()  # A is refused again, B is restored
+
+    assert _pending_lids(client) == [(0xA,)]
+    assert client._subscriptions.subscription_ids == (NEW_SECOND,)
+
+
+@pytest.mark.asyncio
+async def test_async_resubscribe_restores_the_right_one_of_two_waiting_with_the_same_old_id() -> None:
+    client = _async_client()
+    client._connection.send_request = AsyncMock(side_effect=[_created(OLD_FIRST)])
+    await client.create_subscription(["8A0E0007.A"])
+    client._subscriptions.clear()
+    client._connection.send_request = AsyncMock(side_effect=[_rejected(), _created(OLD_FIRST)])
+    assert (await client.resubscribe()).restored == {}
+    await client.create_subscription(["8A0E0007.B"])
+    client._subscriptions.clear()
+
+    client._connection.send_request = AsyncMock(side_effect=[_rejected(), _created(NEW_SECOND)])
+    await client.resubscribe()
+
+    assert _pending_lids(client) == [(0xA,)]
+    assert client._subscriptions.subscription_ids == (NEW_SECOND,)
+
+
 def _async_client() -> S7CommPlusAsyncClient:
     client = S7CommPlusAsyncClient()
     client._connection._connected = True

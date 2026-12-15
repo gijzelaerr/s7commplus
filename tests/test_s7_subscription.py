@@ -727,3 +727,16 @@ class TestPendingRestoreAcrossSessions:
         assert [spec.items[0].lids for spec in registry.pending_restore] == [(0xA,), (0xB,)]
         registry.mark_restored(0x70400025)
         assert [spec.items[0].lids for spec in registry.pending_restore] == [(0xB,)]
+
+    def test_deleting_a_live_subscription_keeps_a_waiting_one_with_the_same_id(self) -> None:
+        # Found by trace validation of tla/Resubscribe.tla against this registry: deleting a
+        # live subscription also forgot one from an earlier session that was still waiting
+        # for resubscribe() under the same id.
+        registry = SubscriptionRegistry()
+        self._register(registry, 0x70400025, "8A0E0007.A")
+        registry.clear()  # the first session ends; resubscribe() is refused for it
+        self._register(registry, 0x70400025, "8A0E0007.B")  # the PLC reuses the id
+        registry.unregister(0x70400025)  # delete_subscription() of the live one
+
+        assert [spec.items[0].lids for spec in registry.pending_restore] == [(0xA,)]
+        assert registry.subscription_ids == ()
