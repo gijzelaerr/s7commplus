@@ -197,3 +197,33 @@ def test_sync_client_exposes_roles_next_to_secured_session() -> None:
     connection._server_session_roles = 0x1F
     client._connection = connection
     assert client.server_session_roles == 0x1F
+
+
+def _create_object_reply(attributes: bytes) -> bytes:
+    """A CreateObject reply with ReturnValue 0, one ObjectId and ``attributes`` after it."""
+    body = bytes.fromhex("32000004ca0000000136") + b"\x00\x01" + encode_uint32_vlq(0x70000123) + attributes
+    return bytes([0x72, 0x01]) + len(body).to_bytes(2, "big") + body + bytes.fromhex("72010000")
+
+
+@pytest.mark.parametrize("connection_class", ["sync", "async"])
+@pytest.mark.parametrize(
+    ("attributes", "role", "roles"),
+    [
+        (_udint_attribute(SERVER_SESSION_ROLES_ID, 0x1F), None, 0x1F),  # Roles without Role
+        (_udint_attribute(SERVER_SESSION_ROLE_ID, 1) + _udint_attribute(SERVER_SESSION_ROLES_ID, 0x1F), 1, 0x1F),
+        (_udint_attribute(SERVER_SESSION_ROLE_ID, 1), 1, None),
+        (b"", None, None),
+    ],
+    ids=["roles-only", "role-and-roles", "role-only", "neither"],
+)
+def test_create_object_reply_keeps_roles_without_role(
+    connection_class: str, attributes: bytes, role: int | None, roles: int | None
+) -> None:
+    from s7commplus.async_connection import S7CommPlusAsyncConnection
+    from s7commplus.connection import S7CommPlusConnection
+
+    connection = S7CommPlusConnection("127.0.0.1") if connection_class == "sync" else S7CommPlusAsyncConnection()
+    connection._apply_create_object_reply(_create_object_reply(attributes))
+    assert connection._session_id == 0x70000123
+    assert connection._server_session_role == role
+    assert connection.server_session_roles == roles
