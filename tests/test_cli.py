@@ -311,6 +311,28 @@ def test_cli_malformed_pin_is_a_usage_error(fake_client: _FakeClient, pin: str, 
     assert not fake_client.connected
 
 
+def test_cli_connects_as_hmi_by_default(fake_client: _FakeClient) -> None:
+    assert main(["state", "--host", "plc"]) == 0
+    assert fake_client.connect_kwargs["connection_type"] is None
+
+
+@pytest.mark.parametrize("given, expected", [("es", "es"), ("ES", "es"), ("pg", "pg"), ("hmi", "hmi")])
+def test_cli_passes_the_connection_type(fake_client: _FakeClient, given: str, expected: str) -> None:
+    assert main(["state", "--host", "plc", "--connection-type", given]) == 0
+    assert fake_client.connect_kwargs["connection_type"] == expected
+
+
+def test_cli_unknown_connection_type_is_a_usage_error(fake_client: _FakeClient, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _exit_code(["state", "--host", "plc", "--connection-type", "op"]) == 2
+    assert "argument --connection-type: invalid choice: 'op'" in capsys.readouterr().err
+    assert not fake_client.connected
+
+
+def test_cli_connection_type_reaches_the_emulator(emulator: tuple[S7CommPlusServer, int]) -> None:
+    _, port = emulator
+    assert main(["db-read", "--host", "127.0.0.1", "--port", str(port), "--connection-type", "es", "1", "0", "4"]) == 0
+
+
 def test_cli_prints_the_fingerprint_when_tls(fake_client: _FakeClient, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["state", "--host", "plc", "--tls"]) == 0
     assert "ab" * 32 in capsys.readouterr().err
