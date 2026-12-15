@@ -260,12 +260,6 @@ class TestVartypeElement:
         assert el.offset_info.opt_addr == 4 and el.offset_info.nonopt_addr == 20
         assert off == 16  # 4+4+1+2+1+4
 
-    def test_bool_attribute_bitoffset(self) -> None:
-        # AttributeFlags low 3 bits carry the optimized bit offset for a BOOL.
-        data = _element(7, 0, int(ti.Softdatatype.BOOL), 0x8000 | 0x0003, 0x00, struct.pack("<HH", 1, 2))
-        el, _ = ti.parse_vartype_element(data, 0)
-        assert el.attribute_bitoffset == 3
-
     def test_bitoffsetinfo_accessors(self) -> None:
         # BitoffsetinfoFlags: 0x70 nonopt bitoffset (>>4), 0x08 classic, 0x07 opt bitoffset.
         data = _element(1, 0, int(ti.Softdatatype.BOOL), 0x8000, 0x58, struct.pack("<HH", 0, 0))  # 0x58 = 0101_1000
@@ -919,3 +913,146 @@ class TestCapturedBoolArray:
             for name, (_, value, _) in tia.items()
             if value is not None
         } == {name: value for name, (_, value, _) in tia.items() if value is not None}
+
+
+class TestCapturedTopLevelBools:
+    """A DB of type IEC_TIMER, captured from an S7-1500 (6ES7 512-1CK01-0AB0, FW V2.9) while it ran.
+
+    ``GT_Timer_Opt`` is s7-ground-truth's optimized IEC_TIMER DB (DB115 on that PLC, access area
+    0x8A0E0073). A cycle OB runs it as a TON with PT = 3250 ms and IN := ``GT_Timer_Ctrl.Start``; the
+    capture set and cleared that Bool to take the timer through its states. Its type object 0x0200401F
+    has the members ST, PT, ET (TIME) and RU, IN, Q (BOOL) as top-level (POffsetInfoType 8) records.
+    The three Bools share optimized byte 20; their BitoffsetinfoFlags are 0x00, 0x11 and 0x22, and the
+    low bits of their AttributeFlags are 1, 0 and 1, as they are for ST, PT and ET.
+
+    ``REPLY`` is the reply body to an EXPLORE of the OMS type-info container, cut to that type
+    object; the bytes around the container's child are unchanged, its other 503 children are left
+    out. ``IMAGE`` is, per state, the DB in its optimized layout: the last 24 bytes of a read of the
+    whole DB (``read_symbolic(0x8A0E0073, [])``), with TIME values little-endian. ``BY_NAME`` is, per
+    state, PT, RU, IN and Q read by name. They were read just before and just after the whole-DB read
+    and gave the same values both times, so the image and the names belong to the same state.
+    """
+
+    REPLY = bytes.fromhex(
+        "00000000c9817ca10000021984163000a38169001500a10200401f837f2000a38169001500a38308000c80000003a383"
+        "14000400a38411000588f0ed85b6c9d4a21ca38b5e000410a38b5f000801a384630017000006068c070004008c080004"
+        "008c0900041800a3831a000500a3831c000b0001a3831d000400ab00640200008009000000275d73c90b808100080000"
+        "000a000000e09c3b300b8a80000c0004000b00000013cf8c730b8e8100100008000c000000709d275f0180810014000c"
+        "000d000000bd0e31fc018a801114000c000e0000002bb8a813018e812214000c000000ac001702535400025054000245"
+        "54000252550002494e000151000000a2a200000000"
+    )
+    IMAGE = {
+        "idle": bytes.fromhex("1f00000200000000c0cd55a3b20c00000000000000000000"),
+        "timing": bytes.fromhex("1f00000200000000f51756a3b20c00002a00000003000000"),
+        "done": bytes.fromhex("1f00000200000000f51756a3b20c0000b20c000006000000"),
+    }
+    BY_NAME = {
+        "idle": {"PT": 3250, "RU": False, "IN": False, "Q": False},
+        "timing": {"PT": 3250, "RU": True, "IN": True, "Q": False},
+        "done": {"PT": 3250, "RU": False, "IN": True, "Q": True},
+    }
+
+    def test_bool_bits_match_the_values_read_by_name_and_the_flags(self) -> None:
+        root = _root("GT_Timer_Opt", 0x8A0E0073, 0x0200401F)
+        ti.build_tree([root], ti.extract_type_info_objects(self.REPLY))
+        infos = {v.name.removeprefix("GT_Timer_Opt."): v for v in ti.build_flat_list([root])}
+        assert {
+            state: {
+                "PT": int.from_bytes(image[infos["PT"].opt_address :][:4], "little"),
+                **{m: bool((image[infos[m].opt_address] >> infos[m].opt_bitoffset) & 1) for m in ("RU", "IN", "Q")},
+            }
+            for state, image in self.IMAGE.items()
+        } == self.BY_NAME
+        # Standard access follows BitoffsetinfoFlags 0x00, 0x11 and 0x22, not the AttributeFlags' low bits (1, 0, 1).
+        assert {m: (infos[m].nonopt_address, infos[m].nonopt_bitoffset) for m in ("RU", "IN", "Q")} == {
+            "RU": (12, 0),
+            "IN": (12, 1),
+            "Q": (12, 2),
+        }
+
+
+class TestCapturedStructBools:
+    """The struct ``Flags`` of a standard DB, captured from an S7-1500 (6ES7 512-1CK01-0AB0, FW V2.9).
+
+    ``GT_Struct_Std`` is s7-ground-truth's standard-access struct DB (DB108 on that PLC, access area
+    0x8A0E006C). Its member ``Flags`` sits at byte 100 and holds the Bools F0..F9. Their records in the
+    struct's type object 0x9205006C are struct members (POffsetInfoType 1) with AttributeFlags 0x1A80 to
+    0x1A87, then 0x1A80 and 0x1A81, and BitoffsetinfoFlags 0x00: unlike a top-level member, a struct
+    member carries its bit in the low bits of the AttributeFlags.
+
+    ``REPLY`` is the reply body to an EXPLORE of the OMS type-info container, cut to that type object; the
+    bytes around the container's child are unchanged, its other 504 children are left out. The tree is
+    rooted at the struct's type object, so its offsets count from ``Flags``. ``IMAGE`` is bytes 100 and
+    101 of the DB (``db_read``), and ``BY_NAME`` the Bools read by name, both at their start values.
+    """
+
+    REPLY = bytes.fromhex(
+        "00000000c98178a10000021984163000a38169001500a19205006c837f2000a38169001500a38308000c80000003a383"
+        "14000400a3841100059ff9dbb69efca0dcc2a38b5e000402a38b5f000800a384630017000006068c070004028c080004"
+        "0a8c0900040a00a3831a00058cbca6b1e88fa7aa74a3831c000b0001a3831d000400ab00a40200008009000000ff24cc"
+        "8b011a8000000000000a000000f49d8120011a8100000001000b000000faadfb29011a8200000002000c000000f114b6"
+        "82011a8300000003000d000000e6cd0f3b011a8400000004000e000000ed744290011a8500000005000f000000e34438"
+        "99011a86000000060010000000e8fd7532011a87000000070011000000de0de71e011a80000100080012000000d5b4aa"
+        "b5011a8100010009000000ac002802463000024631000246320002463300024634000246350002463600024637000246"
+        "3800024639000000a2a200000000"
+    )
+    IMAGE = bytes.fromhex("b902")
+    BY_NAME = {
+        "F0": True,
+        "F1": False,
+        "F2": False,
+        "F3": True,
+        "F4": True,
+        "F5": True,
+        "F6": False,
+        "F7": True,
+        "F8": False,
+        "F9": True,
+    }
+
+    def test_standard_bits_match_the_values_read_by_name(self) -> None:
+        root = _root("Flags", 0x8A0E006C, 0x9205006C)
+        ti.build_tree([root], ti.extract_type_info_objects(self.REPLY))
+        infos = {v.name.removeprefix("Flags."): v for v in ti.build_flat_list([root])}
+        assert {
+            name: bool((self.IMAGE[info.nonopt_address] >> info.nonopt_bitoffset) & 1) for name, info in infos.items()
+        } == self.BY_NAME
+
+
+class TestCapturedStandardBools:
+    """Eight top-level Bools in one byte of a standard DB, captured from an S7-1500 (6ES7 512-1CK01-0AB0, FW V2.9).
+
+    ``Read_only`` is s7-ground-truth's DB1 (access area 0x8A0E0001, type object 0x92000001). Its Bools
+    bool0..bool7 sit at bits 0..7 of byte 36 in both layouts, as s7-ground-truth expects. Their records are
+    top-level (POffsetInfoType 8) with AttributeFlags 0x8AC0 and BitoffsetinfoFlags 0x08, 0x19, .. 0x7F: the
+    classic flag, the standard-access bit in bits 4..6 and the optimized bit in bits 0..2.
+
+    ``REPLY`` is the reply body to an EXPLORE of the OMS type-info container, cut to that type object; the
+    bytes around the container's child are unchanged, its other children are left out.
+    """
+
+    REPLY = bytes.fromhex(
+        "00000000c98172a10000021984163000a38169001500a192000001837f2000a38169001500a38308000c80000003a383"
+        "14000400a384110005859885f5dfdbfe9406a38b5e000426a38b5f000801a384630017000006068c070004268c080004"
+        "008c0900040400a3831a00058cbbdd81b8afbe9a08a3831c000b0001a3831d000400ab00e40200008009000000e50059"
+        "fb058ac008000000000a000000eb3023f2058ac008020002000b000000e2768f64088ac008040004000c000000ec46f5"
+        "6d088ac008080008000d00000037650e06028ac0080c000c000e0000003955740f028ac0080d000d000f0000001e005b"
+        "5c048ac0080e000e001000000010302155048ac0081000100011000000746f2e37068ac00812001200120000007a5f54"
+        "3e068ac0081600160013000000a592fce0078ac0081a001a0014000000aba286e9078ac0081e001e0015000000f922c6"
+        "97038ac0082200220016000000f712bc9e038ac008230023000080170000004a661457018ac008240024001800000041"
+        "df59fc018ac01924002400190000004fef23f5018ac02a240024001a00000044566e5e018ac03b240024001b00000053"
+        "8fd7e7018ac04c240024001c00000058369a4c018ac05d240024001d0000005606e045018ac06e240024001e0000005d"
+        "bfadee018ac07f240024000000ac009c04696e74310004696e74320006666c6f6174310006666c6f6174320005627974"
+        "6531000562797465320005776f7264310005776f726432000664776f726431000664776f726432000564696e74310005"
+        "64696e743200056368617231000563686172320005626f6f6c300005626f6f6c310005626f6f6c320005626f6f6c3300"
+        "05626f6f6c340005626f6f6c350005626f6f6c360005626f6f6c37000000a2a200000000"
+    )
+
+    def test_both_layouts_put_the_bools_at_their_bits(self) -> None:
+        root = _root("Read_only", 0x8A0E0001, 0x92000001)
+        ti.build_tree([root], ti.extract_type_info_objects(self.REPLY))
+        infos = {v.name.removeprefix("Read_only."): v for v in ti.build_flat_list([root])}
+        assert {
+            name: (infos[name].opt_address, infos[name].opt_bitoffset, infos[name].nonopt_address, infos[name].nonopt_bitoffset)
+            for name in (f"bool{bit}" for bit in range(8))
+        } == {f"bool{bit}": (36, bit, 36, bit) for bit in range(8)}

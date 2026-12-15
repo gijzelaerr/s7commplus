@@ -111,6 +111,15 @@ def test_the_generated_elements_are_the_captured_ones() -> None:
             assert _vartype_element(vte.lid, _variable(name, element)) == element, name
 
 
+def test_a_bool_at_bit_5_gives_the_element_a_plc_sends() -> None:
+    # Read_only.bool5 at 36.5 of a standard DB, captured from an S7-1500 (FW V2.9).
+    element = bytes.fromhex("1c00000058369a4c018ac05d24002400")
+    lid, symbol_crc = struct.unpack_from("<II", element)
+    var = DBVariable("bool5", _TYPE_NAME_MAP["Bool"], 36, 5)
+    var.symbol_crc = symbol_crc
+    assert _vartype_element(lid, var) == element
+
+
 def test_the_captured_reply_is_rebuilt_byte_for_byte() -> None:
     """Generated elements for the supported members, captured ones for the rest, in the generated framing."""
     members = []

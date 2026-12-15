@@ -435,12 +435,9 @@ _VARTYPE_FIRST_ID = bytes.fromhex("02000080")
 _MAX_VARTYPE_BLOCK = 228
 # Element and offset-info layout of a standard-access member: AttributeFlags 0x8AC0
 # (POffsetInfoType 8, Std) for a scalar and 0x9AC0 (9, String) for a String or WString;
-# BitoffsetinfoFlags 0x08 (classic). A Bool at a bit other than 0 adds the bit to
-# bits 4..6 of the BitoffsetinfoFlags, where typeinfo.VartypeListElement reads a classic
-# (standard-access) bit offset; s7-ground-truth confirmed those offsets on real PLCs for
-# the acceptance DB's Bools at 36.0..36.7. It also goes in the low bits of the
-# AttributeFlags, which that parser reads as the optimized bit offset; nothing confirms
-# that. No capture shows such a Bool: every captured Bool member sits at bit 0.
+# BitoffsetinfoFlags 0x08 (classic). A Bool's bit goes into the BitoffsetinfoFlags twice:
+# bits 4..6 hold its standard-access bit and bits 0..2 its optimized bit. An S7-1500
+# (FW V2.9) sends 0x08, 0x19 .. 0x7F for the Bools of a standard DB at 36.0..36.7.
 _STD_SCALAR_FLAGS = 0x8AC0
 _STD_STRING_FLAGS = 0x9AC0
 _STD_BITOFFSET_FLAGS = 0x08
@@ -455,9 +452,9 @@ def _vartype_element(lid: int, var: DBVariable) -> bytes:
         flags = _STD_STRING_FLAGS
         offset_info = struct.pack("<HHII", _STRING_LENGTH, _STRING_LENGTH + 2, var.byte_offset, var.byte_offset)
     else:
-        flags = _STD_SCALAR_FLAGS | var.bit_offset
+        flags = _STD_SCALAR_FLAGS
         offset_info = struct.pack("<HH", var.byte_offset, var.byte_offset)
-    bit_flags = _STD_BITOFFSET_FLAGS | (var.bit_offset << 4)
+    bit_flags = _STD_BITOFFSET_FLAGS | (var.bit_offset << 4) | var.bit_offset
     return (
         struct.pack("<II", lid, var.symbol_crc) + bytes([var.soft_datatype]) + struct.pack(">HB", flags, bit_flags) + offset_info
     )
