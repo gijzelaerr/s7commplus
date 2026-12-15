@@ -1134,7 +1134,8 @@ class S7CommPlusConnection(SessionCore):
                 if not self._connected:
                     raise S7ConnectionError("Not connected")
                 left = deadline - time.monotonic()
-                if self._notification_frames:
+                from_queue = bool(self._notification_frames)
+                if from_queue:
                     frame: Optional[bytes] = self._notification_frames.popleft()
                 elif left > 0 and self._incoming_frame_ready():
                     frame = self._recv_s7_data(left, idle_ok=True)
@@ -1142,6 +1143,10 @@ class S7CommPlusConnection(SessionCore):
                     frame = None
                 if frame is not None and self._skippable_system_event(frame):
                     frame = None
+                if frame is not None and from_queue:
+                    # _sort_incoming verified it before queueing it; a SessionKey
+                    # renewal since then changed the key, so it is not verified again.
+                    return frame
                 if frame is not None:
                     data = self._verified_incoming_data(frame)
                     if not data or data[0] != Opcode.NOTIFICATION:

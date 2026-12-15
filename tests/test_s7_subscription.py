@@ -569,6 +569,18 @@ async def test_async_credit_update_carries_the_session_key_hmac() -> None:
     assert frame[consumed + length :] == bytes([0x72, ProtocolVersion.V3, 0, 0])
 
 
+def _sealed(frame: bytes, key: bytes) -> bytes:
+    """``frame`` as a V3 frame sealed with ``key``, as a SessionKey PLC sends it."""
+    _, data_length, consumed = decode_header(frame)
+    data = frame[consumed : consumed + data_length]
+    protected = b"\x20" + hmac.new(key, data, hashlib.sha256).digest() + data
+    return encode_header(ProtocolVersion.V3, len(protected)) + protected + bytes([0x72, ProtocolVersion.V3, 0, 0])
+
+
+_OLD_KEY = bytes(range(24))
+_RENEWED_KEY = bytes(range(100, 124))
+
+
 class TestNotificationQueue:
     def test_send_request_queues_interleaved_notification(self) -> None:
         connection = S7CommPlusConnection("127.0.0.1")
@@ -583,6 +595,27 @@ class TestNotificationQueue:
         assert connection.send_request(FunctionCode.GET_VARIABLE, b"\x00\x00\x00\x00") == b"\x00"
         assert connection.receive_notification() == notification
         assert connection._recv_s7_data.call_count == 2
+
+    def test_queued_notification_survives_a_session_key_renewal(self) -> None:
+        # A notification sealed with the old key arrives while the renewal waits for a
+        # reply: _sort_incoming verifies and queues it, then the key changes. Taking it
+        # from the queue must not verify it again with the new key (found by the TLA+
+        # model of the renewal in s7commplus-lean's tla/Renewal.tla).
+        connection = S7CommPlusConnection("127.0.0.1")
+        connection._connected = True
+        connection._protocol_version = ProtocolVersion.V3
+        connection._session_id = 1
+        connection._session_key = _OLD_KEY
+        notification = _sealed(_notification_frame(version=ProtocolVersion.V3), _OLD_KEY)
+        response = _sealed(_response_frame(FunctionCode.SET_VARIABLE, 0, b"\x00\x00"), _OLD_KEY)
+        connection._send_s7_data = MagicMock()
+        connection._recv_s7_data = MagicMock(side_effect=[notification, response])
+
+        connection.send_request(FunctionCode.SET_VARIABLE, bytes(4))
+        connection._session_key = _RENEWED_KEY  # what _renewed() does once the reply opened
+
+        assert connection.receive_notification(timeout=1) == notification
+        assert connection.connected
 
     def test_authenticated_notification_is_verified_before_queueing(self) -> None:
         connection = S7CommPlusConnection("127.0.0.1")
@@ -644,3 +677,53 @@ async def test_async_a_deleted_alarm_subscription_delivers_nothing_more() -> Non
 
     assert [notification_subscription_id(f) for f in client._alarm_notification_frames] == [second]
     assert first in client._retired_alarm_subscription_ids and second in client._alarm_subscription_ids
+
+
+@pytest.mark.asyncio
+async def test_async_queued_notification_survives_a_session_key_renewal() -> None:
+    # As test_queued_notification_survives_a_session_key_renewal, for the asyncio client.
+    client = S7CommPlusAsyncClient()
+    client._connection._connected = True
+    client._connection._reader = MagicMock()
+    client._connection._writer = MagicMock()
+    client._connection._protocol_version = ProtocolVersion.V3
+    client._connection._session_key = _OLD_KEY
+    subscription_id = 0x70400025
+    item = SubscriptionItem.from_access_sequence("8A0E0007.A")
+    client._subscriptions.register(subscription_id, [item], change_counter=1, credit_limit=-1, credit_step=0, queue_size=2)
+    client._connection._notification_frames.append(_sealed(_notification_frame(version=ProtocolVersion.V3), _OLD_KEY))
+    client._connection._session_key = _RENEWED_KEY
+
+    notification = await client.receive_subscription_notification(subscription_id, timeout=1)
+    assert notification.subscription_id == subscription_id
+    assert client._connection._connected
+
+
+class TestPendingRestoreAcrossSessions:
+    # Found by the TLA+ model tla/Resubscribe.tla in s7commplus-lean: a subscription that
+    # resubscribe() could not restore was forgotten when the next session, with other
+    # subscriptions live, ended too.
+    @staticmethod
+    def _register(registry: SubscriptionRegistry, subscription_id: int, access: str) -> None:
+        item = SubscriptionItem.from_access_sequence(access)
+        registry.register(subscription_id, [item], change_counter=1, credit_limit=-1, credit_step=0, queue_size=2)
+
+    def test_a_subscription_still_waiting_survives_the_next_session_ending(self) -> None:
+        registry = SubscriptionRegistry()
+        self._register(registry, 0x70400025, "8A0E0007.A")
+        registry.clear()  # the first session ends; resubscribe() is refused for it
+        self._register(registry, 0x70400026, "8A0E0007.B")  # a subscription of the second session
+        registry.clear()  # the second session ends
+
+        assert [spec.subscription_id for spec in registry.pending_restore] == [0x70400025, 0x70400026]
+
+    def test_an_id_reused_by_the_next_session_keeps_both(self) -> None:
+        registry = SubscriptionRegistry()
+        self._register(registry, 0x70400025, "8A0E0007.A")
+        registry.clear()
+        self._register(registry, 0x70400025, "8A0E0007.B")  # the PLC reuses the id
+        registry.clear()
+
+        assert [spec.items[0].lids for spec in registry.pending_restore] == [(0xA,), (0xB,)]
+        registry.mark_restored(0x70400025)
+        assert [spec.items[0].lids for spec in registry.pending_restore] == [(0xB,)]

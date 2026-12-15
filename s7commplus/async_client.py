@@ -1220,13 +1220,16 @@ class S7CommPlusAsyncClient(_ClientMethods):
             async with self._connection._lock:
                 if not self._connection._connected or self._blocked_by_rebuild():
                     raise S7NotConnectedError("Not connected")
-                if self._connection._notification_frames:
+                from_queue = bool(self._connection._notification_frames)
+                if from_queue:
                     frame: Optional[bytes] = self._connection._notification_frames.popleft()
                 else:
                     frame = await self._connection._recv_notification_frame(deadline, wait)
                 if frame is not None and self._connection._skippable_system_event(frame):
                     frame = None
-                if frame is not None:
+                if frame is not None and not from_queue:
+                    # A queued frame was verified before it was queued; a SessionKey
+                    # renewal since then changed the key, so it is not verified again.
                     await self._connection._verified_incoming_data(frame)
             if frame is None:
                 continue  # the lock was free for other requests; wait on
@@ -1389,13 +1392,15 @@ class S7CommPlusAsyncClient(_ClientMethods):
                 async with self._connection._lock:
                     if not self._connection._connected or self._blocked_by_rebuild():
                         raise S7NotConnectedError("Not connected")
-                    if self._connection._notification_frames:
+                    from_queue = bool(self._connection._notification_frames)
+                    if from_queue:
                         frame = self._connection._notification_frames.popleft()
                     else:
                         frame = await self._connection._recv_notification_frame(deadline, wait)
                     if frame is not None and self._connection._skippable_system_event(frame):
                         frame = None
-                    if frame is not None:
+                    if frame is not None and not from_queue:
+                        # Verified before it was queued (see receive_subscription_notification).
                         await self._connection._verified_incoming_data(frame)
                 if frame is None:
                     continue  # the lock was free for other requests; wait on
