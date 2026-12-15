@@ -1615,6 +1615,7 @@ def test_list_datablocks_reports_each_kind_from_the_type_info_rid() -> None:
     server.register_raw_db(2, bytearray(4)).type_info_rid = 0x9300003C  # instance DB of FB 60
     server.register_raw_db(3, bytearray(4)).type_info_rid = 0x91FD0001  # typed with UDT 1
     server.register_raw_db(4, bytearray(4)).type_info_rid = 0x12345678  # an area not seen on a PLC
+    server.register_raw_db(30000, bytearray(4)).type_info_rid = 0x02050087  # F-runtime instance DB, CPU 1512SP F-1 V4.1.6
     server.start(port=0)
     try:
         with S7CommPlusClient() as client:
@@ -1628,6 +1629,7 @@ def test_list_datablocks_reports_each_kind_from_the_type_info_rid() -> None:
         2: DataBlockKind.INSTANCE,
         3: DataBlockKind.UDT,
         4: DataBlockKind.UNKNOWN,
+        30000: DataBlockKind.INSTANCE,
     }
 
 
