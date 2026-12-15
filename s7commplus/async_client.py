@@ -1307,7 +1307,7 @@ class S7CommPlusAsyncClient(_ClientMethods):
                 continue
             for callback in spec.callbacks:
                 self._subscriptions.add_callback(new_id, callback)
-            self._subscriptions.mark_restored(spec.subscription_id)
+            self._subscriptions.mark_restored(spec)
             restored[spec.subscription_id] = new_id
         return SubscriptionRestoreResult(restored, failed)
 
