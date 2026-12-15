@@ -153,7 +153,7 @@ class TestDecoding:
 
     def test_a_relation_inside_the_block_is_stepped_over(self) -> None:
         # A relation's target is four bytes of any value; read as tags, 0xA2 here would end the
-        # block (found by the lean-s7commplus differential fuzzer).
+        # block (found by the s7commplus-lean differential fuzzer).
         relation = bytes([ElementID.RELATION]) + encode_uint32_vlq(1) + bytes.fromhex("a2a3a100")
         reply = _reply(relation, _attribute(Ids.BLOCK_BLOCK_NUMBER, NUMBER))
 

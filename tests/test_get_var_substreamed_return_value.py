@@ -1,7 +1,7 @@
 """GetVarSubStreamed replies of a V1 SessionKey session start with the return value.
 
 On both key families the controllers send the return value first and the
-IntegrityId after the body, then four zero bytes (lean-s7commplus
+IntegrityId after the body, then four zero bytes (s7commplus-lean
 docs/plans/implementation.md, "Captured on 2026-12-06", and the reply id rule
 in "Reply IntegrityId values": the request's id plus the sequence number). The
 client used to strip the leading value as an IntegrityId: a zero return value
@@ -11,7 +11,7 @@ dropped, so the error named the reply's IntegrityId instead.
 Payloads, after the 10-byte response header:
 
 - Captured, family 01: the CPU 1214C FW V4.2 protection-level reply of the
-  lean-s7commplus fixture ``fixtures/s7-1200-v4.2-sessionkey-session.json``
+  s7commplus-lean fixture ``fixtures/s7-1200-v4.2-sessionkey-session.json``
   (``Tests.lean``, "response function 0x0586"); the CPU 1211C FW V4.5.2
   protection-level and challenge replies of Lean's keyed sessions of 2026-12-06
   (``Tests.lean``, ``testReplyIntegrityIds`` and the protection-level check).
@@ -19,7 +19,7 @@ Payloads, after the 10-byte response header:
   GetVarSubStreamed (an empty BLOB; s7-testlab
   ``private/mmtec/captures-20261130/CPU2_FW18_Online.pcapng``, sequence 5).
 - Constructed: every non-zero return value. ``82 82 04`` is the short error
-  code a CPU 1211C sent in a refused renewal reply (lean-s7commplus
+  code a CPU 1211C sent in a refused renewal reply (s7commplus-lean
   implementation.md, "Captured on 2026-12-06"); 0xAFF483000269FF9C is the
   ACCESS_DENIED a CPU 1211C FW V4.5.2 sent for a refused GetVarSubStreamed
   (``server.py``, ``_ACCESS_DENIED_RETURN_VALUE``). The layout around them is the

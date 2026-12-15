@@ -207,7 +207,7 @@ def test_alarm_subscriptions_are_refused(plain_server: S7CommPlusServer) -> None
 
 
 class _OverridingServer(S7CommPlusServer):
-    """Overrides the reply hooks with their long-standing signatures, as lean-s7commplus's
+    """Overrides the reply hooks with their long-standing signatures, as s7commplus-lean's
     TLS integration server (`LegitimatingServer` in tls/integration.py) does."""
 
     def __init__(self) -> None:
@@ -225,7 +225,7 @@ class _OverridingServer(S7CommPlusServer):
 
 def test_subclass_hooks_keep_their_signatures() -> None:
     """Regression: passing the session's objects to these hooks broke subclasses that
-    override them, and the emulator dropped their connection (lean-s7commplus#68)."""
+    override them, and the emulator dropped their connection (s7commplus-lean#68)."""
     server = _OverridingServer()
     server.register_symbolic_db(1, bytearray(16), 0x90000001, b"", {(2,): ("Int", 0, 0)})
     server.start(host="127.0.0.1", port=0)

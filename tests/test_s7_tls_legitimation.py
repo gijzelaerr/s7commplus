@@ -75,7 +75,7 @@ class TestOptions:
         assert extract_session_version_string(value) == "1;X ;V3.1"
 
     def test_create_object_without_options_is_unchanged(self) -> None:
-        """The default ServerSessionVersion stays a bare UDInt, which the lean-s7commplus tests rely on."""
+        """The default ServerSessionVersion stays a bare UDInt, which the s7commplus-lean tests rely on."""
         response = S7CommPlusServer(protocol_version=ProtocolVersion.V2)._handle_create_object(1, b"")
         udint = encode_uint32_vlq(306) + b"\x00" + encode_typed_value(DataType.UDINT, ProtocolVersion.V2)
         assert udint in response

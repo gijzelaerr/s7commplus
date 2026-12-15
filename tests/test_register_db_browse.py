@@ -257,7 +257,7 @@ def test_a_dtl_is_not_a_register_db_type() -> None:
 
 def test_strings_are_read_as_arrays_as_a_plc_sends_them() -> None:
     """A CPU 1512SP F-1 PN FW V1.8.4 answered STRING and WSTRING reads with USINT and UINT arrays
-    of [max length, length, characters...] (lean-s7commplus Tests.lean, testArrayFlag80; it also set
+    of [max length, length, characters...] (s7commplus-lean Tests.lean, testArrayFlag80; it also set
     flag 0x80, which the emulator leaves out as it does on every value)."""
     server = S7CommPlusServer()
     db = server.register_db(1, {"label": ("String", 0), "wide": ("WString", 256)}, size=768)

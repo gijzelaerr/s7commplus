@@ -307,7 +307,7 @@ class TestParseCpuState:
 
     def test_flag_0x80_on_the_state_values(self) -> None:
         # A FW V1.8.4 CPU sets flag 0x80 on its values; the state is read the same (found by the
-        # lean-s7commplus differential fuzzer, which reads both flags bytes as a scalar).
+        # s7commplus-lean differential fuzzer, which reads both flags bytes as a scalar).
         assert _parse_cpu_state(self.PLCSIM_STATE_RUN.replace(bytes.fromhex("9b1e0008"), bytes.fromhex("9b1e8008"))) == "RUN"
         assert _parse_cpu_state(bytes.fromhex("a3bf0080030001a3bf0180030007")) == "RUN"
         assert _parse_cpu_state(bytes.fromhex("a3bf0080030000a3bf0100030000")) == "STOP"

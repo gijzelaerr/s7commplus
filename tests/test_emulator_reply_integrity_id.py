@@ -1,7 +1,7 @@
 """The emulator answers with a real PLC's reply IntegrityId: the request's id plus its sequence number.
 
 The rule and its two exceptions (the session activation is answered with twice its
-sequence number, the S7-1200 challenge read with one plus it) come from lean-s7commplus
+sequence number, the S7-1200 challenge read with one plus it) come from s7commplus-lean
 `replyIntegrityId` (LeanS7CommPlus/KeyedSession.lean, docs/plans/implementation.md,
 "Reply IntegrityId values"), found on about 1,500 captured keyed replies. The request ids,
 sequence numbers and reply ids below are the ones listed there and in its Tests.lean
@@ -87,7 +87,7 @@ def test_reply_id_is_the_request_id_plus_the_sequence_number(
     assert _reply_integrity_id(function_code, sequence, request_data) == (request_id + sequence) & 0xFFFFFFFF
 
 
-# (label, function code, payload, tail, request id, sequence, reply id) from lean-s7commplus.
+# (label, function code, payload, tail, request id, sequence, reply id) from s7commplus-lean.
 CAPTURED = [
     ("CPU 1214C protection-level read", FunctionCode.GET_VAR_SUBSTREAMED, REQUESTS[4][2], 4, 1, 4, 5),
     ("CPU 1214C DB read", FunctionCode.GET_MULTI_VARIABLES, REQUESTS[0][2], 4, 2, 5, 7),
@@ -195,7 +195,7 @@ def test_keyed_family_01_write_reply_ends_like_a_cpu_1211c() -> None:
     """A family-01 write reply: return value, item errors, the id, four zero bytes (#136, #286).
 
     The value 4 is that of a CPU 1211C FW V4.5.2 write with write id 1 at sequence 3
-    (lean-s7commplus `testReplyIntegrityIdSessions`); the bytes are the layout a CPU 1214C
+    (s7commplus-lean `testReplyIntegrityIdSessions`); the bytes are the layout a CPU 1214C
     FW V4.2 sent (`00 00 06 00000000`, #136), not a capture of that write.
     """
     server = _keyed_server(KeyFamily.S7_1200)
@@ -222,8 +222,8 @@ def test_keyed_family_01_read_reply_ends_with_the_reply_id() -> None:
 # A CPU 1512SP F-1 PN FW V1.8.4 and a CPU 1511-1 PN FW V2.9.9 end every captured
 # GetMultiVariables, SetMultiVariables, SetVariable and GetVarSubstreamed reply with the
 # IntegrityId and four zero bytes, after a body that starts with the return value
-# (lean-s7commplus docs/plans/implementation.md, "Captured on 2026-12-06"). The ids are
-# lean-s7commplus's captured pairs (CAPTURED above); the bodies are the emulator's own.
+# (s7commplus-lean docs/plans/implementation.md, "Captured on 2026-12-06"). The ids are
+# s7commplus-lean's captured pairs (CAPTURED above); the bodies are the emulator's own.
 
 
 def test_keyed_family_00_read_reply_ends_like_a_cpu_1512sp() -> None:
