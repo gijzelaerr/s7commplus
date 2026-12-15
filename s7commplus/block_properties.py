@@ -41,13 +41,18 @@ How a data block is told apart, from the same two PLCs, every DB of a test progr
 Kind                       IdentES ``DatablockType``              Attribute 7833
 =========================  =====================================  ===============================
 global                     ``type="SharedDB"``                    ``0x92000000 | its own number``
-instance of an FB          ``type="IDBofFB" oftype="FB"``         ``0x9300xxxx``
+instance of an FB          ``type="IDBofFB" oftype="FB"``         ``0x9300xxxx``, or ``0x0205xxxx``
+                                                                  for a system FB (see below)
 typed with a UDT           ``type="DBOfType" oftype="UDT"``       ``0x91FDxxxx`` or ``0x91FFxxxx``
 =========================  =====================================  ===============================
 
 The ``DatablockType`` element decides, and names the FB or UDT (``ofname``, ``ofnumber``); 7833
-is used only when the document has no such element. Technology object DBs, system DBs and the
-instance DB of a system FB were not seen, so they come out as `DataBlockKind.UNKNOWN`, with
+is used only when the document has no such element. A CPU 1512SP F-1 PN FW V4.1.6 (TLS) has 14
+F-runtime instance DBs, numbers 30000 to 30023 (e.g. ``RTG1SysInfo``), whose IdentES says
+``IDBofFB`` of a system FB such as ``F_CTRL1_12001500_FB_135_S71500`` and whose 7833 lies in area
+``0x0205`` (e.g. ``0x02050087``), so that area counts as an instance DB too. A technology object
+on that PLC (ClassId 4600, not a data block) carried 7833 in area ``0x0204``. Technology object
+DBs and other system DBs were not seen, so they come out as `DataBlockKind.UNKNOWN`, with
 `BlockProperties.datablock_type` still holding the document's value. The two UDT-typed DBs
 were an optimized (``0x91FD``) and a standard (``0x91FF``) DB of the same UDT, so those two
 areas rest on one UDT.
@@ -328,12 +333,17 @@ def _datablock_kind(datablock: dict[str, str], type_info_rid: Optional[int], num
             (datablock["type"], datablock.get("oftype"))
         )
         return kind or DataBlockKind.UNKNOWN
+    return datablock_kind_from_type_info(type_info_rid, number)
+
+
+def datablock_kind_from_type_info(type_info_rid: Optional[int], number: Optional[int]) -> DataBlockKind:
+    """The kind of a data block from its type-info RID (attribute 7833) alone; see the table above."""
     if type_info_rid is None:
         return DataBlockKind.UNKNOWN
     area = type_info_rid >> 16
     if area == 0x9200 and number is not None and type_info_rid & 0xFFFF == number:
         return DataBlockKind.GLOBAL
-    if area == 0x9300:
+    if area in (0x9300, 0x0205):  # 0x0205: instance DBs of system FBs (F-runtime), one PLC
         return DataBlockKind.INSTANCE
     if area in (0x91FD, 0x91FF):
         return DataBlockKind.UDT
