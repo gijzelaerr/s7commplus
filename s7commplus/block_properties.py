@@ -328,6 +328,11 @@ def _datablock_kind(datablock: dict[str, str], type_info_rid: Optional[int], num
             (datablock["type"], datablock.get("oftype"))
         )
         return kind or DataBlockKind.UNKNOWN
+    return datablock_kind_from_type_info(type_info_rid, number)
+
+
+def datablock_kind_from_type_info(type_info_rid: Optional[int], number: Optional[int]) -> DataBlockKind:
+    """The kind of a data block from its type-info RID (attribute 7833) alone; see the table above."""
     if type_info_rid is None:
         return DataBlockKind.UNKNOWN
     area = type_info_rid >> 16

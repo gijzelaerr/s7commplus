@@ -20,7 +20,8 @@ _KEY = bytes(range(24))
 # Captured application payloads: session HMAC/header excluded. No credentials.
 _RID_VALUE = bytes.fromhex("00 01 00 12 92 00 00 01 00 00 0b 00 00 00 00")
 _REAL_VALUE = bytes.fromhex("00 01 00 0e 40 49 0f d0 00 00 0f 00 00 00 00")
-_STRUCTURED_EXPLORE = bytes.fromhex("00 00 00 03 00 01 01 00 00 02 81 69 93 59 00 00 00 00 00")
+# Name (233), BlockNumber (2521) and the type-info RID (7833) of every object of the program
+_STRUCTURED_EXPLORE = bytes.fromhex("00 00 00 03 00 01 01 00 00 03 81 69 93 59 bd 19 00 00 00 00 00")
 _WILDCARD_EXPLORE = bytes.fromhex("8a 11 ff ff 00 01 00 01 00 00 0a 00 00 00 00 00")
 
 

@@ -531,8 +531,8 @@ class TestClientServerIntegration:
             with patch.object(client._connection, "send_request", wraps=client._connection.send_request) as send:
                 objects = client.program_objects()
                 datablocks = client.list_datablocks()
-            # Both send thePLCProgram with ObjectVariableTypeName (233) and Block.BlockNumber (2521) as VLQ
-            payload = bytes.fromhex("00000003000101000002816993590000000000")
+            # Both send thePLCProgram with ObjectVariableTypeName (233), Block.BlockNumber (2521) and type-info RID (7833)
+            payload = bytes.fromhex("0000000300010100000381699359bd190000000000")
             request = call(FunctionCode.EXPLORE, payload, integrity_tail=5, reassemble=True)
             assert send.call_args_list == [request, request]
             # Children close before their parent, so PLCProgram comes last, as in a live S7-1500 reply
@@ -733,8 +733,8 @@ class TestAsyncClientServerIntegration:
             with patch.object(client._connection, "send_request", wraps=client._connection.send_request) as send:
                 objects = await client.program_objects()
                 datablocks = await client.list_datablocks()
-            # Both send thePLCProgram with ObjectVariableTypeName (233) and Block.BlockNumber (2521) as VLQ
-            payload = bytes.fromhex("00000003000101000002816993590000000000")
+            # Both send thePLCProgram with ObjectVariableTypeName (233), Block.BlockNumber (2521) and type-info RID (7833)
+            payload = bytes.fromhex("0000000300010100000381699359bd190000000000")
             request = call(FunctionCode.EXPLORE, payload, integrity_tail=5, reassemble=True)
             assert send.await_args_list == [request, request]
             # Children close before their parent, so PLCProgram comes last, as in a live S7-1500 reply
@@ -1604,3 +1604,36 @@ class TestSessionKeyServerSessionVersion:
                 client.disconnect()
         finally:
             server.stop()
+
+
+def test_list_datablocks_reports_each_kind_from_the_type_info_rid() -> None:
+    """list_datablocks() asks for attribute 7833 and tells global, instance and UDT-typed DBs apart (#297)."""
+    from s7commplus.block_properties import DataBlockKind
+
+    server = S7CommPlusServer()
+    server.register_raw_db(1, bytearray(4))
+    server.register_raw_db(2, bytearray(4)).type_info_rid = 0x9300003C  # instance DB of FB 60
+    server.register_raw_db(3, bytearray(4)).type_info_rid = 0x91FD0001  # typed with UDT 1
+    server.register_raw_db(4, bytearray(4)).type_info_rid = 0x12345678  # an area not seen on a PLC
+    server.start(port=0)
+    try:
+        with S7CommPlusClient() as client:
+            client.connect("127.0.0.1", port=server.port)
+            blocks = {block.number: block for block in client.list_datablocks()}
+    finally:
+        server.stop()
+    assert blocks[1].type_info_rid == 0x92000001
+    assert {number: block.db_kind for number, block in blocks.items()} == {
+        1: DataBlockKind.GLOBAL,
+        2: DataBlockKind.INSTANCE,
+        3: DataBlockKind.UDT,
+        4: DataBlockKind.UNKNOWN,
+    }
+
+
+def test_program_objects_without_the_type_info_rid_have_an_unknown_kind() -> None:
+    """A reply without attribute 7833 leaves type_info_rid None; only data blocks have a kind."""
+    from s7commplus.block_properties import DataBlockKind
+
+    assert ProgramObject(0x8A0E0001, Ids.DB_CLASS_RID, "DB1").db_kind is DataBlockKind.UNKNOWN
+    assert ProgramObject(0x8A120001, Ids.FB_CLASS_RID, "FB1").db_kind is None

@@ -48,7 +48,14 @@ from .alarm import (
     parse_alarm_notification,
 )
 from .blob_decompressor import find_and_decompress
-from .block_properties import BLOCK_PROPERTY_ATTRIBUTES, BLOCK_TYPE_CLASSES, BlockProperties, parse_block_properties
+from .block_properties import (
+    BLOCK_PROPERTY_ATTRIBUTES,
+    BLOCK_TYPE_CLASSES,
+    BlockProperties,
+    DataBlockKind,
+    datablock_kind_from_type_info,
+    parse_block_properties,
+)
 from .comments import CommentCollector, Comments, collect_comments
 from .codec import (
     decode_pvalue_to_bytes,
@@ -131,6 +138,8 @@ class ProgramObject(Mapping[str, Any]):
         unlinked: Value of ``Block.Unlinked``; False when the reply does not carry it.
         block_number: ``Block.BlockNumber`` as the PLC sent it; None for objects that are not blocks.
             It repeats the low 16 bits of a block's RelationId, so equality ignores it.
+        type_info_rid: A data block's type info (attribute 7833), as `BlockProperties.type_info_rid`;
+            None when the reply does not carry it. Equality ignores it.
     """
 
     rid: int
@@ -140,6 +149,20 @@ class ProgramObject(Mapping[str, Any]):
     knowhow_protected: bool = False
     unlinked: bool = False
     block_number: int | None = dataclasses.field(default=None, compare=False)
+    type_info_rid: int | None = dataclasses.field(default=None, compare=False)
+
+    @property
+    def db_kind(self) -> DataBlockKind | None:
+        """For a data block, its kind as its type-info RID (`type_info_rid`) tells it; None for other objects.
+
+        This is the fallback `BlockProperties.db_kind` uses when a block's IdentES document has no
+        ``DatablockType``: global, instance and UDT-typed DBs are told apart, anything else, or a
+        reply without the attribute, is `DataBlockKind.UNKNOWN`. `block_properties` also names the
+        FB or UDT.
+        """
+        if not self.is_datablock:
+            return None
+        return datablock_kind_from_type_info(self.type_info_rid, self.number)
 
     @property
     def number(self) -> int | None:
@@ -168,11 +191,16 @@ class ProgramObject(Mapping[str, Any]):
         return getattr(self, key)
 
     def __iter__(self) -> Iterator[str]:
-        yield from (field.name for field in dataclasses.fields(self))
+        # the keys of the deprecated dict interface; fields added later are read as attributes only
+        yield from (field.name for field in dataclasses.fields(self) if field.name not in _PROGRAM_OBJECT_ATTRIBUTE_ONLY)
         yield "number"
 
     def __len__(self) -> int:
-        return len(dataclasses.fields(self)) + 1
+        return sum(1 for _ in self)
+
+
+# ProgramObject fields that the deprecated dict interface does not list
+_PROGRAM_OBJECT_ATTRIBUTE_ONLY = frozenset({"type_info_rid"})
 
 
 # How often set_plc_operating_state() reads the state back while it waits.
@@ -2045,7 +2073,10 @@ class S7CommPlusClient(_ClientMethods):
         .. warning:: This method is **experimental** and may change.
 
         Returns:
-            One `ProgramObject` per data block; `ProgramObject.number` is the DB number.
+            One `ProgramObject` per data block; `ProgramObject.number` is the DB number, and
+            `ProgramObject.db_kind` tells global, instance and UDT-typed DBs apart from the
+            type-info RID the request asks for (not on a V1 SessionKey session without
+            `legacy_s7_1500`, whose reply carries no attributes; there it is `DataBlockKind.UNKNOWN`).
             The list ends at the first attribute value the codec cannot decode.
 
         Note:
@@ -3226,7 +3257,7 @@ def _build_explore_request(explore_id: int, attribute_ids: list[int]) -> bytes:
 # EXPLORE of thePLCProgram asking for each object's name and block number, as sent by
 # list_datablocks() and program_objects().
 _PROGRAM_TREE_EXPLORE = _build_explore_request(
-    Ids.NATIVE_THE_PLC_PROGRAM_RID, [Ids.OBJECT_VARIABLE_TYPE_NAME, Ids.BLOCK_BLOCK_NUMBER]
+    Ids.NATIVE_THE_PLC_PROGRAM_RID, [Ids.OBJECT_VARIABLE_TYPE_NAME, Ids.BLOCK_BLOCK_NUMBER, Ids.DB_TYPE_INFO_RID]
 )
 
 
@@ -3283,7 +3314,7 @@ def _parse_program_objects(response: bytes) -> list[ProgramObject]:
     """Parse an EXPLORE response's PObject tree into its objects, each listed when it closes.
 
     Walks StartOfObject / Attribute / TerminatingObject keeping a stack of
-    ``[relation_id, class_id, name, language, knowhow, unlinked, block_number]``. The name comes from the
+    ``[relation_id, class_id, name, language, knowhow, unlinked, block_number, type_info_rid]``. The name comes from the
     ObjectVariableTypeName attribute (the first step of the symbol-tree browse). Children close,
     and so are listed, before their parent. The walk stops at the first attribute value the
     codec cannot decode, and logs a warning when it does or when objects are left open.
@@ -3296,7 +3327,7 @@ def _parse_program_objects(response: bytes) -> list[ProgramObject]:
         offset += consumed
 
     objects: list[ProgramObject] = []
-    # Each stack entry: [relation_id, class_id, name, language, knowhow, unlinked, block_number]
+    # Each stack entry: [relation_id, class_id, name, language, knowhow, unlinked, block_number, type_info_rid]
     stack: list[list[Any]] = []
     while offset < len(response):
         tag = response[offset]
@@ -3313,7 +3344,7 @@ def _parse_program_objects(response: bytes) -> list[ProgramObject]:
             offset += consumed
             _attr_id, consumed = decode_uint32_vlq(response, offset)  # AttributeId
             offset += consumed
-            stack.append([relid, class_id, "", None, False, False, None])
+            stack.append([relid, class_id, "", None, False, False, None, None])
 
         elif tag == ElementID.TERMINATING_OBJECT:
             offset += 1
@@ -3385,6 +3416,10 @@ def _parse_program_objects(response: bytes) -> list[ProgramObject]:
                 # UINT on an S7-1500 (lab captures), UDINT from the emulator
                 if value and not attribute_flags & 0x10 and attribute_datatype in (DataType.UINT, DataType.UDINT):
                     stack[-1][6] = int.from_bytes(value, "big")
+
+            elif attr_id == Ids.DB_TYPE_INFO_RID and stack:
+                if not attribute_flags & 0x10 and attribute_datatype == DataType.RID and len(value) == 4:
+                    stack[-1][7] = int.from_bytes(value, "big")
 
         else:
             # Response-preamble fields before the first object, or unhandled element

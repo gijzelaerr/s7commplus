@@ -2213,6 +2213,7 @@ class S7CommPlusServer:
         # a DataBlock object has ClassId DB_CLASS_RID and a RelationId in the DB area
         # (0x8A0E0000 | number), which is how the client recovers the DB number.
         # Every block is a child of PLCProgram, as in a live S7-1500 reply (_REAL_PROGRAM_TREE in tests/test_s7_unit.py).
+        requested = _requested_attributes(request_data)
         response += _start_of_object(Ids.NATIVE_THE_PLC_PROGRAM_RID, Ids.PLC_PROGRAM_CLASS_RID)
         response += _name_attribute("PLCProgram")
         for db_num, db in sorted(self._data_blocks.items()):
@@ -2224,6 +2225,15 @@ class S7CommPlusServer:
             response += encode_uint32_vlq(Ids.BLOCK_BLOCK_NUMBER)
             response += bytes([0x00, DataType.UDINT])
             response += encode_uint32_vlq(db_num)
+
+            # A DB's type info (7833), only when asked for; real PLCs answering a program-wide EXPLORE
+            # with it is not yet confirmed (https://github.com/gijzelaerr/s7commplus-python/issues/297)
+            if requested is not None and Ids.DB_TYPE_INFO_RID in requested:
+                response += bytes([ElementID.ATTRIBUTE]) + encode_uint32_vlq(Ids.DB_TYPE_INFO_RID)
+                response += encode_pvalue_typed(
+                    DataType.RID,
+                    struct.pack(">I", db.type_info_rid if db.type_info_rid is not None else _TYPE_INFO_RID_BASE | db.number),
+                )
 
             # DB size attribute (non-standard, for backward compat)
             response += bytes([ElementID.ATTRIBUTE])
