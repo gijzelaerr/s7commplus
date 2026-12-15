@@ -141,3 +141,25 @@ The V1 SessionKey implementation derives from HarpoS7; its MIT
 license is included at `s7commplus/v1_session_key/LICENSE-HarpoS7`.
 The zlib preset dictionaries in `s7commplus/zlib_dicts/` come from
 S7CommPlusDriver (LGPL-3.0); see `s7commplus/zlib_dicts/NOTICE-S7CommPlusDriver`.
+
+## Related projects
+
+This project is one of a family of open-source Siemens S7 libraries and tools:
+
+**Classic S7 (S7-300/400, and PUT/GET on S7-1200/1500)**
+
+- [python-snap7](https://github.com/gijzelaerr/python-snap7): pure Python client, server emulator and tools.
+- [lean-s7](https://github.com/gijzelaerr/lean-s7): Lean 4 implementation with machine-checked codec properties and a language-neutral conformance corpus.
+
+**S7CommPlus (S7-1200/1500)**
+
+- [s7commplus-lean](https://github.com/gijzelaerr/s7commplus-lean): Lean 4 implementation with machine-checked codec properties; its conformance corpus checks the ports below.
+- [s7commplus-c](https://github.com/gijzelaerr/s7commplus-c): C11 client with a header-only C++17 wrapper.
+- [s7commplus-go](https://github.com/gijzelaerr/s7commplus-go): Go client.
+- [s7commplus-rust](https://github.com/gijzelaerr/s7commplus-rust): Rust client.
+- [s7commplus-java](https://github.com/gijzelaerr/s7commplus-java): Java client.
+
+**Applications and test material**
+
+- [ha-s7](https://github.com/gijzelaerr/ha-s7): Home Assistant integration built on python-snap7 and s7commplus.
+- [s7-ground-truth](https://github.com/gijzelaerr/s7-ground-truth): TIA Portal test project with expected values, for checking S7 client libraries against real PLCs.
