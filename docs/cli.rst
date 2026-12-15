@@ -11,6 +11,17 @@ and ``--username`` options described below, and the TLS options ``--tls``, ``--t
 ``--tls-cert``, ``--tls-key`` and ``--tls-cert-fingerprint`` (alias ``--pin``).
 ``s7commplus COMMAND --help`` lists them all.
 
+``--connection-type`` chooses the client role the connection presents: ``hmi``
+(the default), ``es`` (engineering station, the role TIA Portal uses) or ``pg``
+(programming device). It is passed to :meth:`~s7commplus.Client.connect` as
+``connection_type``. A tester reported that an access-level password a PLC
+refused over ``hmi`` was accepted in TIA Portal over ``es``; this has not been
+checked on other PLCs or firmware, so try ``es`` if a password is refused:
+
+.. code-block:: console
+
+   s7commplus state --host 192.168.1.10 --tls --connection-type es --ask-password
+
 TLS
 ---
 

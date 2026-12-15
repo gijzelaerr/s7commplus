@@ -184,6 +184,14 @@ def add_connection_options(parser: argparse.ArgumentParser) -> None:
         help="seconds for the TCP, TLS and session setup together (default: 5; raise it on slow links)",
     )
     group.add_argument(
+        "--connection-type",
+        choices=("hmi", "es", "pg"),
+        type=str.lower,
+        metavar="{hmi,es,pg}",
+        help="client role to connect as: hmi (default), es (engineering station, as TIA Portal) or pg (programming device); "
+        "try es if a password the PLC accepts in TIA Portal is refused",
+    )
+    group.add_argument(
         "--tls",
         action="store_true",
         help="use TLS (S7CommPlus V2/V3); implied by --tls-ca, --tls-cert, --tls-key and --pin",
@@ -291,6 +299,7 @@ def open_client(args: argparse.Namespace) -> Client:
         password=password,
         username=username,
         timeout=args.timeout,
+        connection_type=args.connection_type,
     )
     if use_tls:
         fingerprint = client.peer_certificate_fingerprint()
