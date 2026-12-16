@@ -474,7 +474,7 @@ def _build_set_operating_state_payload(in_object_id: int, state: int) -> bytes:
     A CPU 1512C-1 PN (firmware V2.9, over TLS) accepted this request for STOP
     and RUN and changed state. It refuses the value as a USINT with
     ``INVALID_VALUE_TYPE``. Other CPUs, firmware versions and request values are
-    untested; see https://github.com/gijzelaerr/s7commplus/issues/8.
+    untested; see https://github.com/gijzelaerr/s7commplus-python/issues/8.
 
     Args:
         in_object_id: RID of the CPUexecUnit object (``Ids.NATIVE_THE_CPU_EXEC_UNIT_RID``).

@@ -225,7 +225,7 @@ def _operating_state_target(state: int) -> tuple[OperatingStateRequest, str]:
         return requested, "RUN"
     raise NotImplementedError(
         f"{requested.name} has not been validated on a PLC; only STOP and RUN are "
-        "(https://github.com/gijzelaerr/s7commplus/issues/8)"
+        "(https://github.com/gijzelaerr/s7commplus-python/issues/8)"
     )
 
 

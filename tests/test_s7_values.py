@@ -285,7 +285,7 @@ def test_symbolic_tag_decodes_array_elements_and_strings() -> None:
     assert _tag("s", T.STRING, string_length=4).decode_value(bytes.fromhex("040268690000")) == "hi"
 
 
-# Source: https://github.com/gijzelaerr/s7commplus/issues/170#issuecomment-6831952583
+# Source: https://github.com/gijzelaerr/s7commplus-python/issues/170#issuecomment-6831952583
 @pytest.mark.parametrize(
     ("softdatatype", "softdatatype_id", "datatype", "raw", "expected"),
     [

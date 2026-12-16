@@ -36,9 +36,9 @@ test = ["pytest<9.3", "pytest-asyncio", "pytest-bdd>=9.0.1,<10", "pytest-cov", "
 docs = ["sphinx>=7.2; python_full_version >= '3.11.5'", "furo>=2024.8.6; python_full_version >= '3.11.5'"]
 
 [project.urls]
-Homepage = "https://github.com/gijzelaerr/s7commplus"
-Repository = "https://github.com/gijzelaerr/s7commplus"
-Issues = "https://github.com/gijzelaerr/s7commplus/issues"
+Homepage = "https://github.com/gijzelaerr/s7commplus-python"
+Repository = "https://github.com/gijzelaerr/s7commplus-python"
+Issues = "https://github.com/gijzelaerr/s7commplus-python/issues"
 Documentation = "https://s7commplus.readthedocs.io/"
 
 [tool.setuptools.package-data]
