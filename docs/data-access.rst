@@ -445,7 +445,7 @@ It raises ``S7ReturnValueError`` when the PLC refuses the request and
 is not waited for. STOP and RUN are confirmed on five CPUs: a CPU 1211C FW
 V4.7, a CPU 1511-1 PN FW V2.9, a CPU 1512C-1 PN FW V2.9, and two CPU 1512SP F-1
 PN at FW V2.6 (without TLS) and V4.1 (`issue #8
-<https://github.com/gijzelaerr/s7commplus/issues/8>`_). ``RESET_RETENTIVE`` and
+<https://github.com/gijzelaerr/s7commplus-python/issues/8>`_). ``RESET_RETENTIVE`` and
 ``RUN_REDUNDANT`` are untested and refused without sending anything. A STOP
 request halts the PLC program, so use it only where that is safe.
 

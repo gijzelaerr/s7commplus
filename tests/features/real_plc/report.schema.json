@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/gijzelaerr/s7commplus/blob/master/tests/features/real_plc/report.schema.json",
+  "$id": "https://github.com/gijzelaerr/s7commplus-python/blob/master/tests/features/real_plc/report.schema.json",
   "title": "s7commplus real-PLC acceptance result",
   "type": "object",
   "additionalProperties": false,

@@ -1,4 +1,7 @@
-# s7commplus
+# s7commplus-python
+
+[![PyPI](https://img.shields.io/pypi/v/s7commplus.svg)](https://pypi.org/project/s7commplus/)
+[![Documentation](https://readthedocs.org/projects/s7commplus/badge/)](https://s7commplus.readthedocs.io/)
 
 Pure-Python S7CommPlus communication for Siemens S7-1200 and S7-1500 PLCs.
 It supports S7CommPlus V1, V2 (TLS), and V3; synchronous and asyncio clients;
@@ -6,11 +9,16 @@ and a server emulator for testing. Both clients support legacy V1 SessionKey
 authentication, validated on a real S7-1200 (sync and async clients), an
 S7-1500 (sync client), and S7-PLCSIM Advanced (sync and async clients). The
 async runs used the connect frames the async client sent before
-[#200](https://github.com/gijzelaerr/s7commplus/pull/200); it now
+[#200](https://github.com/gijzelaerr/s7commplus-python/pull/200); it now
 sends the sync client's CreateObject and SessionSetup frames, which have not yet
 been retested with `AsyncClient` on hardware.
 
-## Installation
+> [!WARNING]
+> This is an unofficial implementation and is not affiliated with, endorsed by, or
+> supported by Siemens AG. Test against an isolated, non-safety-critical controller
+> before using it in production or safety-relevant environments.
+
+## Install
 
 Install the latest stable release from
 [PyPI](https://pypi.org/project/s7commplus/):
@@ -19,8 +27,9 @@ Install the latest stable release from
 python -m pip install --upgrade s7commplus
 ```
 
-See the [s7commplus documentation](https://s7commplus.readthedocs.io/) for the
-complete user guide and API reference.
+The package and its import are named `s7commplus`.
+
+## Quick start
 
 ```python
 from s7commplus import Client
@@ -59,11 +68,6 @@ props.db_kind, props.db_type_name  # e.g. "instance" and "Motor": global, instan
 client.block_properties("Motor", block_type="FB")  # FBs, FCs and OBs too
 ```
 
-S7CommPlus is used by newer S7-1200/1500 PLCs when classic PUT/GET access is
-disabled. This is an unofficial implementation and is not affiliated with,
-endorsed by, or supported by Siemens AG. Test against an isolated controller
-before using it in production or safety-relevant environments.
-
 Some older PLCs advertise only their SessionKey family instead of a complete
 public-key fingerprint. `Client` and `AsyncClient` try the bounded set of
 bundled keys from that family on fresh sessions and cache the confirmed key
@@ -96,8 +100,6 @@ A PLC with local user management (UMAC) takes a user login:
 `connect(..., use_tls=True, password=..., username="operator")` on both
 clients, or `--username`/`S7COMMPLUS_USERNAME` on the command line.
 
-See the command-line interface guide in the documentation.
-
 Errors derive from `S7Error`, importable from the package root together
 with its subclasses. A request the PLC refuses, or a reply that does not
 answer every item, raises `S7RequestError`, which is also a `RuntimeError`:
@@ -113,6 +115,11 @@ with Client() as client:
         print(f"The PLC refused the read: {exc}")
 ```
 
+## Documentation
+
+The [s7commplus documentation](https://s7commplus.readthedocs.io/) has the complete
+user guide, the command-line interface guide and the API reference.
+
 ## Development
 
 Cloning the repository is only necessary for developing or testing
@@ -120,8 +127,8 @@ Cloning the repository is only necessary for developing or testing
 as shown above.
 
 ```bash
-git clone https://github.com/gijzelaerr/s7commplus.git
-cd s7commplus
+git clone https://github.com/gijzelaerr/s7commplus-python.git
+cd s7commplus-python
 python -m pip install -e '.[test,docs]'
 pytest
 mypy s7commplus
@@ -137,29 +144,33 @@ build it locally from a development checkout:
 sphinx-build -W --keep-going -b html docs docs/_build/html
 ```
 
-The V1 SessionKey implementation derives from HarpoS7; its MIT
-license is included at `s7commplus/v1_session_key/LICENSE-HarpoS7`.
-The zlib preset dictionaries in `s7commplus/zlib_dicts/` come from
-S7CommPlusDriver (LGPL-3.0); see `s7commplus/zlib_dicts/NOTICE-S7CommPlusDriver`.
-
 ## Related projects
 
 This project is one of a family of open-source Siemens S7 libraries and tools:
 
 **Classic S7 (S7-300/400, and PUT/GET on S7-1200/1500)**
 
-- [python-snap7](https://github.com/gijzelaerr/python-snap7): pure Python client, server emulator and tools.
-- [lean-s7](https://github.com/gijzelaerr/lean-s7): Lean 4 implementation with machine-checked codec properties and a language-neutral conformance corpus.
+- [python-snap7](https://github.com/gijzelaerr/python-snap7): Python client, server emulator and tools (`pip install python-snap7`).
+- [s7-lean](https://github.com/gijzelaerr/s7-lean): Lean 4 implementation with machine-checked codec properties; its conformance corpus checks python-snap7.
 
 **S7CommPlus (S7-1200/1500)**
 
-- [s7commplus-lean](https://github.com/gijzelaerr/s7commplus-lean): Lean 4 implementation with machine-checked codec properties; its conformance corpus checks the ports below.
+- [s7commplus-lean](https://github.com/gijzelaerr/s7commplus-lean): Lean 4 implementation with machine-checked codec properties; its conformance corpus checks the other implementations.
 - [s7commplus-c](https://github.com/gijzelaerr/s7commplus-c): C11 client with a header-only C++17 wrapper.
 - [s7commplus-go](https://github.com/gijzelaerr/s7commplus-go): Go client.
 - [s7commplus-rust](https://github.com/gijzelaerr/s7commplus-rust): Rust client.
 - [s7commplus-java](https://github.com/gijzelaerr/s7commplus-java): Java client.
 
-**Applications and test material**
+**Applications, research and test material**
 
-- [ha-s7](https://github.com/gijzelaerr/ha-s7): Home Assistant integration built on python-snap7 and s7commplus.
+- [ha-s7](https://github.com/gijzelaerr/ha-s7): Home Assistant integration built on python-snap7 and s7commplus-python.
 - [s7-ground-truth](https://github.com/gijzelaerr/s7-ground-truth): TIA Portal test project with expected values, for checking S7 client libraries against real PLCs.
+- [s7commplus-research](https://github.com/gijzelaerr/s7commplus-research): Research behind the V1 SessionKey implementation of s7commplus-python.
+
+## License
+
+MIT; see [LICENSE](LICENSE). The V1 SessionKey implementation derives from
+[HarpoS7](https://github.com/bonk-dev/HarpoS7) (MIT, see
+[LICENSE-HarpoS7](s7commplus/v1_session_key/LICENSE-HarpoS7)). The zlib preset
+dictionaries in `s7commplus/zlib_dicts/` come from S7CommPlusDriver (LGPL-3.0); see
+[NOTICE-S7CommPlusDriver](s7commplus/zlib_dicts/NOTICE-S7CommPlusDriver).

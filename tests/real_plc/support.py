@@ -185,9 +185,9 @@ class PLCAdapter(Protocol):
 # Features from open pull requests; a scenario that needs one is skipped with
 # the PR named until the API is on master.
 PENDING_FEATURES = {
-    "reconnect": "reconnect() (gijzelaerr/s7commplus#99)",
-    "certificate_pinning": "tls_cert_fingerprint (gijzelaerr/s7commplus#97)",
-    "operating_state_control": "request_operating_state() (gijzelaerr/s7commplus#8)",
+    "reconnect": "reconnect() (gijzelaerr/s7commplus-python#99)",
+    "certificate_pinning": "tls_cert_fingerprint (gijzelaerr/s7commplus-python#97)",
+    "operating_state_control": "request_operating_state() (gijzelaerr/s7commplus-python#8)",
 }
 
 

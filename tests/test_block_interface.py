@@ -459,7 +459,7 @@ def test_softdatatype_names_confirmed_ids():
     New names use the PLC's spelling from the member's Type attribute, or TIA's type keyword when the member has none.
     A failure means an entry of ``SOFTDATATYPE`` was renamed or removed, which changes ``Member.data_type`` for users.
     """
-    # Source: https://github.com/gijzelaerr/s7commplus/issues/170#issuecomment-6831952583
+    # Source: https://github.com/gijzelaerr/s7commplus-python/issues/170#issuecomment-6831952583
     confirmed_datatypes_s7_1500 = {
         0: "Void",
         1: "Bool",

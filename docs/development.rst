@@ -11,8 +11,8 @@ Applications should instead install the stable release from `PyPI
 
 .. code-block:: console
 
-   git clone https://github.com/gijzelaerr/s7commplus.git
-   cd s7commplus
+   git clone https://github.com/gijzelaerr/s7commplus-python.git
+   cd s7commplus-python
    python -m venv .venv
    . .venv/bin/activate
    python -m pip install -e '.[test,docs]' build twine
@@ -79,9 +79,9 @@ answers recorded from that reference code, kept in
 keys and test vectors taken from HarpoS7.
 
 Read the `SessionKey architecture
-<https://github.com/gijzelaerr/s7commplus/blob/master/s7commplus/v1_session_key/ARCHITECTURE.md>`_
+<https://github.com/gijzelaerr/s7commplus-python/blob/master/s7commplus/v1_session_key/ARCHITECTURE.md>`_
 and the `SessionKey maintainer guide
-<https://github.com/gijzelaerr/s7commplus/blob/master/s7commplus/v1_session_key/MAINTAINER_GUIDE.md>`_
+<https://github.com/gijzelaerr/s7commplus-python/blob/master/s7commplus/v1_session_key/MAINTAINER_GUIDE.md>`_
 before changing the runtime SessionKey code.
 
 Release process
@@ -105,5 +105,5 @@ must match it exactly with a ``v`` prefix; version ``0.1.0`` therefore uses tag
 distribution validation before publishing through PyPI trusted publishing.
 
 Publishing requires a protected GitHub environment named ``pypi`` and a PyPI
-trusted publisher bound to ``gijzelaerr/s7commplus``, ``release.yml``, and that
+trusted publisher bound to ``gijzelaerr/s7commplus-python``, ``release.yml``, and that
 environment. No long-lived PyPI token is stored in GitHub.

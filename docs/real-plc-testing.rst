@@ -26,7 +26,7 @@ in-service PLC.
    CPU**: it sends a STOP operating-state request, waits until the controller
    reports STOP, then sends RUN. The RUN/STOP request layout is confirmed on
    five CPUs, S7-1200 FW V4.7 and S7-1500 FW V2.6 to V4.1, with and without TLS
-   (`issue #8 <https://github.com/gijzelaerr/s7commplus/issues/8>`_) — running
+   (`issue #8 <https://github.com/gijzelaerr/s7commplus-python/issues/8>`_) — running
    this scenario on another CPU or firmware adds to that evidence. A stopped CPU
    drops its outputs: this can trip machinery, spoil a process, or create a
    hazard. Run it only on a **dedicated, bench-top, non-production,
