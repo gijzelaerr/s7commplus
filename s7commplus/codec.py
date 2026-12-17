@@ -991,6 +991,19 @@ class CreateObjectAttributes:
         self.server_session_roles: Optional[int] = None
 
 
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+
+
+def _is_key_fingerprint(text: str) -> bool:
+    """Whether an ObjectVariableTypeName is a public-key id: ``FF:HHHHHHHHHHHHHHHH`` or the family alone, ``FF``.
+
+    Other objects carry class names in the same attribute, so a two-character name counts only as hex digits.
+    """
+    if len(text) == 2:
+        return set(text) <= _HEX_DIGITS
+    return len(text) == 19 and text[2] == ":"
+
+
 def parse_create_object_attributes(payload: bytes) -> CreateObjectAttributes:
     """Scan a CreateObject response payload for session-setup attributes.
 
@@ -998,7 +1011,8 @@ def parse_create_object_attributes(payload: bytes) -> CreateObjectAttributes:
 
     - ``306`` (ServerSessionVersion) — raw typed value echoed back in session setup.
     - ``233`` (ObjectVariableTypeName) — ``"FF:HHHHHHHHHHHHHHHH"`` public key
-      fingerprint on V1-initial PLCs with SessionKey auth.
+      fingerprint on V1-initial PLCs with SessionKey auth, or the bare family
+      ``"FF"`` that older PLCs advertise without a key id.
     - ``303`` (ServerSessionRequest) — 20-byte session challenge (USINT array)
       on V1-initial PLCs.
 
@@ -1037,7 +1051,7 @@ def parse_create_object_attributes(payload: bytes) -> CreateObjectAttributes:
                 offset += length
                 try:
                     text = raw.decode("utf-8")
-                    if len(text) == 19 and text[2] == ":":
+                    if _is_key_fingerprint(text):
                         result.public_key_fingerprint = text
                 except (UnicodeDecodeError, ValueError):
                     pass
