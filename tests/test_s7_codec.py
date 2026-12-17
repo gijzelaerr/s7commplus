@@ -690,10 +690,27 @@ class TestDecodePValue:
         data = b"\x02" + bytes(8) + b"\x03" + b"\x02\xaa\xbb"
         assert decode_blob_element(data, 0) == (2, b"\xaa\xbb", len(data))
 
+    def test_type_safe_blob_flags_0_holds_members(self) -> None:
+        # Attribute 7921 of the CPU object (RID 0x30) of a CPU 1511-1 PN FW V2.9.9 (lab, 2026-12-17), after
+        # its id and the PValue header 00 14: root 1848, 8-byte time, flags 0, members 1849 and 1850, key 0.
+        # The next attribute's tag follows.
+        value = bytes.fromhex(
+            "8e38 0000000000000000 00 8e39 0014 0000 8e3a 0014 0054"
+            "0100000101000002000007d000000020e2042900d68f4d99864872284ada895cc7cc86c42e1fc2c04c6b9f557d4144cd"
+            "00000020c697c1c98244be9ab2fd3af3afda75bc99b42f2b46c9c40faac6da8b85ed19eb"
+            "00"
+        )
+        root_id, members, consumed = decode_blob_element(value + b"\xa3", 0)
+        assert (root_id, consumed) == (1848, len(value))
+        assert members == value[11:-1]
+        assert members.startswith(bytes.fromhex("8e39001400008e3a00140054"))
+        assert decode_pvalue_to_bytes(b"\x00\x14" + value, 0) == (members, 2 + len(value))
+
     @pytest.mark.parametrize(
         "data, message",
         [
-            (bytes([0x02] + [0] * 8 + [0x00, 0x00]), "Unsupported type-safe BLOB flags: 0x0"),
+            (bytes([0x02] + [0] * 8 + [0x00]), "Type-safe BLOB members are cut short"),
+            (bytes([0x02] + [0] * 8 + [0x00, 0x05, 0x00, 0x14, 0x00, 0x03, 0xAA]), "Not enough data for a BLOB"),
             (bytes([0x02] + [0] * 8 + [0x12, 0x00]), "Unsupported type-safe BLOB flags: 0x12"),
             (bytes([0x02] + [0] * 8 + [0x88, 0x02, 0x00]), "Unsupported type-safe BLOB flags: 0x402"),
             (bytes([0x02] + [0] * 7), "Truncated type-safe BLOB header"),
