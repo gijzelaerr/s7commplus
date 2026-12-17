@@ -1304,6 +1304,26 @@ class TestExploreDatablocks:
         assert dbs[0].knowhow_protected is True
         assert dbs[0].language is None
 
+    @pytest.mark.parametrize(
+        ("datatype", "value", "protected"), [(DataType.WORD, 0, False), (DataType.WORD, 1, True), (DataType.UINT, 0, False)]
+    )
+    def test_parse_explore_datablocks_reads_a_knowhow_word(self, datatype: int, value: int, protected: bool) -> None:
+        # A full EXPLORE sends KnowhowProtected for every block, as WORD 0 when not protected (lab, 2026-12-17)
+        knowhow = bytes([ElementID.ATTRIBUTE]) + encode_uint32_vlq(Ids.BLOCK_KNOWHOW_PROTECTED) + bytes([0x00, datatype])
+        knowhow += struct.pack(">H", value)
+        dbs = _parse_explore_datablocks(encode_uint64_vlq(0) + self._db_object(8, extra_attributes=knowhow))
+        assert dbs[0].knowhow_protected is protected
+
+    def test_parse_explore_datablocks_lists_a_technology_object(self) -> None:
+        r = (
+            bytes([ElementID.START_OF_OBJECT])
+            + struct.pack(">I", 0x8A0E014D)
+            + encode_uint32_vlq(Ids.TECHNOLOGY_OBJECT_CLASS_RID)
+        )
+        r += encode_uint32_vlq(0) + encode_uint32_vlq(0) + bytes([ElementID.TERMINATING_OBJECT])
+        dbs = _parse_explore_datablocks(encode_uint64_vlq(0) + r)
+        assert [(db.number, db.class_id) for db in dbs] == [(333, Ids.TECHNOLOGY_OBJECT_CLASS_RID)]
+
     def test_parse_explore_datablocks_reports_language(self) -> None:
         from s7commplus.protocol import Ids
 

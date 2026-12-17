@@ -361,12 +361,20 @@ is not found (``KeyError``).
 
 For a data block, ``db_kind`` says what kind it is, a
 :class:`~s7commplus.DataBlockKind`: ``"global"``, ``"instance"`` (the instance DB of
-an FB) or ``"udt"`` (a DB typed with a PLC data type). ``db_type_name`` and
-``db_type_number`` name that FB or UDT. They come from the ``DatablockType`` element
-of the block's IdentES document; a document without one falls back to the type-info
-RID in ``type_info_rid``. Technology object DBs, system DBs and the instance DB of a
-system FB have not been seen on a PLC yet, so they read as ``"unknown"``, with the
-PLC's own name for the kind in ``datablock_type``.
+an FB, including the F-runtime DBs of a system FB), ``"udt"`` (a DB typed with a PLC
+data type) or ``"technology_object"`` (the DB of a technology object such as a
+SpeedAxis). ``db_type_name`` and ``db_type_number`` name the FB or UDT. They come
+from the ``DatablockType`` element of the block's IdentES document; a document
+without one falls back to the type-info RID in ``type_info_rid``. A technology
+object is a block of its own class (4600), which ``list_datablocks`` and
+``program_objects`` list as a data block. The technology object seen was one
+SpeedAxis on a CPU 1512SP F-1 PN FW V4.1.6. Other system DBs have not been seen
+on a PLC yet, so they read as ``"unknown"``, with the PLC's own name for the kind
+in ``datablock_type``.
+
+``knowhow_protected`` on a listed block comes from the ``KnowhowProtected``
+attribute, which S7-1200 and S7-1500 CPUs send for every block as a WORD that is 0
+when the block is not protected.
 
 .. code-block:: python
 

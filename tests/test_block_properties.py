@@ -319,6 +319,19 @@ class TestDataBlockKind:
         props = parse_block_properties(reply, DB40)
         assert (props.db_kind, props.db_type_name, props.db_type_number) == (DataBlockKind.UNKNOWN, None, None)
 
+    def test_a_technology_object(self) -> None:
+        # The SpeedAxis of a CPU 1512SP F-1 PN FW V4.1.6: DB 333, ClassId 4600, language 201 (lab, 2026-12-17)
+        reply = _reply(
+            _datablock_type('<DatablockType type="IDBofFBT" oftype="FBT" />'),
+            _type_info(0x02040035),
+            rid=0x8A0E014D,
+            class_id=Ids.TECHNOLOGY_OBJECT_CLASS_RID,
+        )
+
+        props = parse_block_properties(reply, 0x8A0E014D)
+        assert (props.block_type, props.db_kind, props.datablock_type) == ("DB", DataBlockKind.TECHNOLOGY_OBJECT, "IDBofFBT")
+        assert str(props.db_kind) == "technology_object"
+
     def test_the_document_wins_over_the_type_info(self) -> None:
         reply = _reply(
             _datablock_type('<DatablockType type="IDBofFB" oftype="FB" ofnumber="7" ofname="Motor" />'), _type_info(0x92000028)
@@ -341,6 +354,7 @@ class TestDataBlockKind:
             (0x9300003C, DataBlockKind.INSTANCE),
             (0x91FD0003, DataBlockKind.UDT),
             (0x91FF0003, DataBlockKind.UDT),
+            (0x02040035, DataBlockKind.TECHNOLOGY_OBJECT),
             (0x90010000, DataBlockKind.UNKNOWN),
         ],
     )

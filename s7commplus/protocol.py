@@ -409,6 +409,8 @@ class Ids(IntEnum):
     CYCLIC_OB_CLASS_RID = 2640
     PROGRAM_CYCLE_OB_CLASS_RID = 2647
     UDT_CLASS_RID = 3932
+    # ClassId of a technology object's data block (e.g. a SpeedAxis), seen on a CPU 1512SP F-1 PN FW V4.1.6
+    TECHNOLOGY_OBJECT_CLASS_RID = 4600
     PLC_PROGRAM_CHANGE_CLASS_RID = 8040
 
     # Subscription classes (for data change notifications)
