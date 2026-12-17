@@ -556,8 +556,10 @@ def decode_blob_element(data: bytes, offset: int) -> tuple[int, bytes, int]:
     """Decode a BLOB value after its PValue header.
 
     Root ids 0 and 1 are plain BLOBs. Root id 2 or more is a type-safe BLOB, whose 8-byte
-    modification time and flags come before the length. No captured reply has used root id 1,
-    so its layout is unconfirmed.
+    modification time and flags come before the length. With flags 0 no length follows: the
+    BLOB holds members, each a key (UInt32 VLQ) and a PValue, ended by key 0, and the bytes
+    returned are those members as sent, without the ending key. No captured reply has used
+    root id 1, so its layout is unconfirmed.
 
     Args:
         data: Response buffer
@@ -576,6 +578,9 @@ def decode_blob_element(data: bytes, offset: int) -> tuple[int, bytes, int]:
         consumed += 8
         blob_flags, c = decode_uint32_vlq(data, offset + consumed)
         consumed += c
+        if blob_flags == 0x00:
+            members, c = _type_safe_blob_members(data, offset + consumed)
+            return root_id, members, consumed + c
         if blob_flags not in (0x02, 0x03, 0x83):
             # 0x02 comes from S7-1500 FW V2.9. A CPU 1512SP F-1 PN FW V1.8.4 sends 0x83 (VLQ 81 03)
             # for the same alarm associated value, with the same length and data after it: the
@@ -586,6 +591,28 @@ def decode_blob_element(data: bytes, offset: int) -> tuple[int, bytes, int]:
     if offset + consumed + length > len(data):
         raise ValueError("Not enough data for a BLOB")
     return root_id, bytes(data[offset + consumed : offset + consumed + length]), consumed + length
+
+
+def _type_safe_blob_members(data: bytes, offset: int) -> tuple[bytes, int]:
+    """The members of a type-safe BLOB with flags 0, as sent, and the bytes they take with the ending key 0.
+
+    Seen in attribute 7921 (root id 1848) of the CPU objects (RIDs 0x30 and 0x32) of a CPU 1211C FW V4.7,
+    a CPU 1511-1 PN FW V2.9.9 and a CPU 1512SP F-1 PN FW V4.1.6: members 1849 (an empty BLOB) and
+    1850 (an 84-byte BLOB), then key 0.
+
+    Raises:
+        ValueError: If the members are cut short or never end.
+    """
+    position = offset
+    while True:
+        if position >= len(data):
+            raise ValueError("Type-safe BLOB members are cut short")
+        key, c = decode_uint32_vlq(data, position)
+        if key == 0:
+            return bytes(data[offset:position]), position + c - offset
+        position += c
+        _value, c = decode_pvalue_to_bytes(data, position)
+        position += c
 
 
 def decode_pvalue_sparse_array(data: bytes, offset: int) -> tuple[list[tuple[int, bytes]], int]:
