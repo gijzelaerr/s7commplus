@@ -419,6 +419,28 @@ without TLS) and a CPU 1512SP F-1 PN FW V3.0.3 (TLS), and on a CPU 1211C FW V4.5
 The sync client set the clock on all four; the CPU 1211C and the V3.0.3 CPU refuse
 it before a login.
 
+Station name and network parameters
+-----------------------------------
+
+``get_station_name`` returns the name of the CPU in the TIA project (the
+station, attribute 233 of the CPU object), or ``None`` when the CPU sends none.
+``get_network_parameters`` returns a :class:`~s7commplus.NetworkParameters` with
+the IP address, subnet mask and router of the CPU's first PROFINET interface and
+its PROFINET device name:
+
+.. code-block:: python
+
+    print(client.get_station_name())
+    net = client.get_network_parameters()
+    print(net.ip_address, net.subnet_mask, net.router, net.device_name)
+
+Both read the CPU with one EXPLORE each. The network parameters are object
+0x4D (class 3589), attribute 3586: records of key 4097 (address, mask and
+router) and 4100 (device name). A router of ``"0.0.0.0"`` means none is set.
+No MAC address is sent anywhere in these objects. The layout was read from a
+CPU 1211C FW V4.7, a CPU 1512SP F-1 PN FW V1.8.4, a CPU 1511-1 PN FW V2.9.9 and a
+CPU 1512SP F-1 PN FW V4.1.6, which all send it the same way.
+
 CPU state and blocks
 --------------------
 

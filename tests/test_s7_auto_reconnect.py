@@ -38,6 +38,8 @@ READS = {
     "browse",
     "get_cpu_state",
     "read_identification",
+    "get_station_name",
+    "get_network_parameters",
     "get_plc_time",
 }
 WRITES = (

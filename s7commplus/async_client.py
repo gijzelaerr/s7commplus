@@ -35,6 +35,15 @@ from . import typeinfo
 from .vlq import decode_uint64_vlq
 from .async_connection import S7CommPlusAsyncConnection
 from .blob_decompressor import find_and_decompress
+from .network import (
+    NETWORK_PARAMETERS_ATTRIBUTE,
+    NETWORK_PARAMETERS_RID,
+    STATION_NAME_ATTRIBUTE,
+    STATION_RID,
+    NetworkParameters,
+    parse_network_parameters,
+    parse_station_name,
+)
 from .block_properties import BLOCK_PROPERTY_ATTRIBUTES, BlockProperties, parse_block_properties
 from .comments import CommentCollector, Comments, collect_comments
 from .client import (
@@ -947,6 +956,45 @@ class S7CommPlusAsyncClient(_ClientMethods):
         response = await connection.send_request(FunctionCode.EXPLORE, payload, integrity_tail=5, reassemble=True)
         parse_or_raise_for_return_value(response, "CPU state read")
         return _parse_cpu_state(response)
+
+    @_retry_on_dropped_connection
+    async def get_station_name(self) -> Optional[str]:
+        """Read the station name: the CPU's name in the TIA project, e.g. ``"PLC_1"``.
+
+        .. warning:: This method is **experimental** and may change. Read from a CPU 1211C FW V4.7, a CPU
+           1512SP F-1 PN FW V1.8.4, a CPU 1511-1 PN FW V2.9.9 and a CPU 1512SP F-1 PN FW V4.1.6.
+
+        See `S7CommPlusClient.get_station_name`. Sends one EXPLORE of the CPU object (RID ``0x30``) and reads its ObjectVariableTypeName (233).
+
+        Returns:
+            The station name, or None when the PLC's reply does not carry it.
+
+        Raises:
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ReturnValueError: If the PLC answers with a non-zero ReturnValue.
+            ValueError: If the reply is truncated or malformed.
+        """
+        return parse_station_name(await self.explore(STATION_RID, [STATION_NAME_ATTRIBUTE]))
+
+    @_retry_on_dropped_connection
+    async def get_network_parameters(self) -> NetworkParameters:
+        """Read the IP address, subnet mask, router and PROFINET device name of the PLC's interface X1.
+
+        .. warning:: This method is **experimental** and may change. Read from a CPU 1211C FW V4.7, a CPU
+           1512SP F-1 PN FW V1.8.4, a CPU 1511-1 PN FW V2.9.9 and a CPU 1512SP F-1 PN FW V4.1.6.
+
+        Sends one EXPLORE of the interface's network parameters (RID ``0x4D``); see `s7commplus.network`
+        for the layout. The MAC address is not in the reply.
+
+        Returns:
+            A :class:`~s7commplus.NetworkParameters`.
+
+        Raises:
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ReturnValueError: If the PLC answers with a non-zero ReturnValue.
+            ValueError: If the reply is truncated or malformed, or does not carry the parameters.
+        """
+        return parse_network_parameters(await self.explore(NETWORK_PARAMETERS_RID, [NETWORK_PARAMETERS_ATTRIBUTE]))
 
     @_retry_on_dropped_connection
     async def read_identification(self) -> PlcIdentification:
