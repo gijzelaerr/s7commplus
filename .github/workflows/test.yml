@@ -74,13 +74,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: gijzelaerr/s7commplus-lean
-          ref: b49f2c2c802b0ce11374f96669d5537e8aa7890c
+          ref: 3c2819204316773d2faab895a123b487acf85ada
           path: s7commplus-lean
           persist-credentials: false
       - uses: leanprover/lean-action@v1
         with:
           lake-package-directory: s7commplus-lean
-          build-args: lean-s7commplus-cli lean-s7commplus-decode
+          build-args: s7commplus-lean-cli s7commplus-lean-decode
           test: false
           lint: false
       - uses: actions/setup-python@v7
@@ -96,3 +96,12 @@ jobs:
       - name: Conformance corpus against this package's decoders
         working-directory: s7commplus-lean
         run: python integration/conformance.py check-python
+      # Trace validation: random runs of this package's SubscriptionRegistry checked against
+      # s7commplus-lean's Resubscribe.tla with TLC (the pinned release, checked against its SHA-256).
+      - name: Fetch TLC 1.7.4
+        run: |
+          curl -sSLf -o "$RUNNER_TEMP/tla2tools.jar" https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c -
+      - name: Trace validation against Resubscribe.tla
+        working-directory: s7commplus-lean
+        run: python tla/trace/resubscribe.py "$RUNNER_TEMP/tla2tools.jar" 40 60
