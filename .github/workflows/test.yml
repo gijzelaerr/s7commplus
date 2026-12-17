@@ -74,7 +74,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: gijzelaerr/s7commplus-lean
-          ref: 3c2819204316773d2faab895a123b487acf85ada
+          ref: 0d407db7267cb258d55e56c0a38bf125d22d8422
           path: s7commplus-lean
           persist-credentials: false
       - uses: leanprover/lean-action@v1
