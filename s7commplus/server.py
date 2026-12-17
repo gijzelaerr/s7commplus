@@ -72,6 +72,13 @@ from .protocol import (
     ProtocolVersion,
     SoftDataType,
 )
+from .network import (
+    NETWORK_PARAMETERS_ATTRIBUTE,
+    NETWORK_PARAMETERS_RID,
+    STATION_RID,
+    NetworkParameters,
+    encode_network_parameter_records,
+)
 from .identification import (
     IM0_BLOCK_TYPE,
     IM1_BLOCK_TYPE,
@@ -811,6 +818,12 @@ class S7CommPlusServer:
         self.identification_records: dict[int, bytes] = default_identification_records()
         #: The module name returned for theCPUcommon's ObjectVariableTypeName (233).
         self.module_name: Optional[str] = "PLC_1"
+        #: The station name the CPU object (RID 0x30) carries in its ObjectVariableTypeName; None leaves it out.
+        self.station_name: Optional[str] = "PLC_1"
+        #: The network parameters of interface X1 (RID 0x4D); None makes the object unknown.
+        self.network_parameters: Optional[NetworkParameters] = NetworkParameters(
+            "192.168.0.1", "255.255.255.0", "0.0.0.0", "plc_1"
+        )
         #: Identification and clock addresses this emulator refuses with ACCESS_DENIED,
         #: as a protected PLC does before a login.
         self.refused_reads: set[int] = set()
@@ -2203,6 +2216,16 @@ class S7CommPlusServer:
             response += struct.pack(">I", 0)
             return bytes(response)
 
+        if explore_id == STATION_RID:
+            response += self._station_object()
+            response += struct.pack(">I", 0)
+            return bytes(response)
+
+        if explore_id == NETWORK_PARAMETERS_RID and self.network_parameters is not None:
+            response += self._network_parameters_object(self.network_parameters)
+            response += struct.pack(">I", 0)
+            return bytes(response)
+
         # A registered program object is explored on its own, without the rest of the program
         if explore_id in self._program_objects:
             response += self._program_object(explore_id)
@@ -2371,6 +2394,33 @@ class S7CommPlusServer:
         obj += bytes([ElementID.TERMINATING_OBJECT])
         return bytes(obj)
 
+    def _station_object(self) -> bytes:
+        """The CPU object (RID 0x30, class 2166) with the station name and attribute 7921, a type-safe BLOB
+        with flags 0 laid out as a CPU 1511-1 PN FW V2.9.9 sends it (its 84 data bytes zeroed here)."""
+        obj = _start_of_object(STATION_RID, _CPU_CLASS)
+        if self.station_name is not None:
+            obj += _name_attribute(self.station_name)
+        obj += bytes([ElementID.ATTRIBUTE]) + encode_uint32_vlq(7921) + bytes([0x00, DataType.BLOB])
+        obj += encode_uint32_vlq(1848) + bytes(8) + b"\x00"  # root id, modification time, flags 0
+        obj += encode_uint32_vlq(1849) + bytes([0x00, DataType.BLOB, 0x00, 0x00])
+        obj += encode_uint32_vlq(1850) + bytes([0x00, DataType.BLOB, 0x00, 84]) + bytes(84)
+        obj += b"\x00"  # end of the members
+        obj += bytes([ElementID.TERMINATING_OBJECT])
+        return bytes(obj)
+
+    @staticmethod
+    def _network_parameters_object(parameters: NetworkParameters) -> bytes:
+        """Interface X1's network parameters (RID 0x4D, class 3589) as a PLC sends them: attribute 3586 a sparse
+        array of records (see `s7commplus.network`)."""
+        obj = _start_of_object(NETWORK_PARAMETERS_RID, _NETWORK_PARAMETERS_CLASS)
+        obj += _name_attribute("Network Parameters")
+        obj += bytes([ElementID.ATTRIBUTE]) + encode_uint32_vlq(NETWORK_PARAMETERS_ATTRIBUTE) + bytes([0x40, DataType.BLOB])
+        for key, record in encode_network_parameter_records(parameters):
+            obj += encode_uint32_vlq(key) + encode_uint32_vlq(0) + encode_uint32_vlq(len(record)) + record
+        obj += encode_uint32_vlq(0)
+        obj += bytes([ElementID.TERMINATING_OBJECT])
+        return bytes(obj)
+
     def _explore_object_exists(self, explore_id: int) -> bool:
         """Whether an EXPLORE target names an object this emulator has.
 
@@ -2387,10 +2437,13 @@ class S7CommPlusServer:
             Ids.NATIVE_THE_S7_COUNTERS_RID,
             Ids.NATIVE_THE_S7_TIMERS_RID,
             Ids.OBJECT_OMS_TYPE_INFO_CONTAINER,
+            STATION_RID,
             0x38,  # explored by the SessionKey path of Client.explore()
             0x8A11FFFF,  # DB wildcard explored by the SessionKey path of Client.list_datablocks()
         ):
             return True
+        if explore_id == NETWORK_PARAMETERS_RID:
+            return self.network_parameters is not None
         return explore_id & 0xFFFF0000 == Ids.DB_ACCESS_AREA_BASE and explore_id & 0xFFFF in self._data_blocks
 
     def _handle_get_multi_variables(self, seq_num: int, session_id: int, request_data: bytes) -> bytes:
@@ -3217,6 +3270,11 @@ def _captured_type_rids(reply: Optional[bytes]) -> frozenset[int]:
         return frozenset(obj.relation_id for obj in extract_type_info_objects(reply))
     except (ValueError, RecursionError):
         return frozenset()
+
+
+# Classes of the CPU object (RID 0x30) and of the network parameters (RID 0x4D) on S7-1200/1500 (lab, issue #298)
+_CPU_CLASS = 2166
+_NETWORK_PARAMETERS_CLASS = 3589
 
 
 def _start_of_object(rid: int, class_id: int) -> bytes:
