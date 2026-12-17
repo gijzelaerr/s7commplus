@@ -227,3 +227,35 @@ def test_create_object_reply_keeps_roles_without_role(
     assert connection._session_id == 0x70000123
     assert connection._server_session_role == role
     assert connection.server_session_roles == roles
+
+
+def _wstring_attribute(attr_id: int, text: str) -> bytes:
+    raw = text.encode("utf-8")
+    return _attribute(attr_id, bytes([0x00, DataType.WSTRING]) + encode_uint32_vlq(len(raw)) + raw)
+
+
+class TestParsePublicKeyFingerprint:
+    def test_full_fingerprint_is_kept(self) -> None:
+        attrs = parse_create_object_attributes(_wstring_attribute(233, "01:BD426B091F08731A"))
+        assert attrs.public_key_fingerprint == "01:BD426B091F08731A"
+
+    @pytest.mark.parametrize("family", ["00", "01", "0a"])
+    def test_family_only_identifier_is_kept(self, family: str) -> None:
+        # Kept so that the connection raises FamilyOnlyFingerprintError and the client
+        # probes the family's keys; the parser used to drop anything but 19 characters.
+        attrs = parse_create_object_attributes(_wstring_attribute(233, family))
+        assert attrs.public_key_fingerprint == family
+
+    @pytest.mark.parametrize("name", ["ServerSession", "0G", "0", "", "SubscriptionContainer"])
+    def test_class_names_are_not_fingerprints(self, name: str) -> None:
+        attrs = parse_create_object_attributes(_wstring_attribute(233, name))
+        assert attrs.public_key_fingerprint is None
+
+
+def test_family_only_identifier_reaches_the_family_probe() -> None:
+    from s7commplus.connection import FamilyOnlyFingerprintError, _resolve_session_key_fingerprint
+
+    fingerprint = parse_create_object_attributes(_wstring_attribute(233, "01")).public_key_fingerprint
+    with pytest.raises(FamilyOnlyFingerprintError) as info:
+        _resolve_session_key_fingerprint(fingerprint, None)
+    assert info.value.family == 0x01
