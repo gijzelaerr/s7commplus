@@ -44,6 +44,7 @@ global                     ``type="SharedDB"``                    ``0x92000000 |
 instance of an FB          ``type="IDBofFB" oftype="FB"``         ``0x9300xxxx``, or ``0x0205xxxx``
                                                                   for a system FB (see below)
 typed with a UDT           ``type="DBOfType" oftype="UDT"``       ``0x91FDxxxx`` or ``0x91FFxxxx``
+technology object          ``type="IDBofFBT" oftype="FBT"``       ``0x0204xxxx`` (see below)
 =========================  =====================================  ===============================
 
 The ``DatablockType`` element decides, and names the FB or UDT (``ofname``, ``ofnumber``); 7833
@@ -51,8 +52,12 @@ is used only when the document has no such element. A CPU 1512SP F-1 PN FW V4.1.
 F-runtime instance DBs, numbers 30000 to 30023 (e.g. ``RTG1SysInfo``), whose IdentES says
 ``IDBofFB`` of a system FB such as ``F_CTRL1_12001500_FB_135_S71500`` and whose 7833 lies in area
 ``0x0205`` (e.g. ``0x02050087``), so that area counts as an instance DB too. A technology object
-on that PLC (ClassId 4600, not a data block) carried 7833 in area ``0x0204``. Technology object
-DBs and other system DBs were not seen, so they come out as `DataBlockKind.UNKNOWN`, with
+on that PLC, a SpeedAxis in DB 333 (RID ``0x8A0E014D``), is an object of ClassId 4600
+(`Ids.TECHNOLOGY_OBJECT_CLASS_RID`) rather than 2574. Its IdentES says ``type="IDBofFBT"
+oftype="FBT"``, its 7833 lies in area ``0x0204`` (``0x02040035``) and its language is 201; it is
+listed as a data block of kind `DataBlockKind.TECHNOLOGY_OBJECT`. That is the only technology
+object seen. Its F-DBs (language 34) are global DBs that also carry attributes 7843 and 7955.
+Other system DBs were not seen, so they come out as `DataBlockKind.UNKNOWN`, with
 `BlockProperties.datablock_type` still holding the document's value. The two UDT-typed DBs
 were an optimized (``0x91FD``) and a standard (``0x91FF``) DB of the same UDT, so those two
 areas rest on one UDT.
@@ -99,6 +104,7 @@ BLOCK_PROPERTY_ATTRIBUTES: tuple[int, ...] = (
 # The block type of each ClassId seen for a block object.
 _BLOCK_TYPES: dict[int, str] = {
     Ids.DB_CLASS_RID: "DB",
+    Ids.TECHNOLOGY_OBJECT_CLASS_RID: "DB",
     Ids.FB_CLASS_RID: "FB",
     Ids.FC_CLASS_RID: "FC",
     Ids.CYCLIC_OB_CLASS_RID: "OB",
@@ -124,8 +130,10 @@ class DataBlockKind(str, Enum):
     """The instance data block of a function block."""
     UDT = "udt"
     """A data block typed with a PLC data type (UDT)."""
+    TECHNOLOGY_OBJECT = "technology_object"
+    """The data block of a technology object, such as a SpeedAxis."""
     UNKNOWN = "unknown"
-    """A kind not seen before, e.g. a technology object or system data block, or a PLC that did not say."""
+    """A kind not seen before, e.g. a system data block, or a PLC that did not say."""
 
     def __str__(self) -> str:
         return self.value
@@ -136,6 +144,7 @@ _DATABLOCK_TYPES: dict[tuple[str, Optional[str]], DataBlockKind] = {
     ("SharedDB", None): DataBlockKind.GLOBAL,
     ("IDBofFB", "FB"): DataBlockKind.INSTANCE,
     ("DBOfType", "UDT"): DataBlockKind.UDT,
+    ("IDBofFBT", "FBT"): DataBlockKind.TECHNOLOGY_OBJECT,
 }
 
 # Language tags of the Windows LCIDs a TIA project is most likely to use.
@@ -347,6 +356,8 @@ def datablock_kind_from_type_info(type_info_rid: Optional[int], number: Optional
         return DataBlockKind.INSTANCE
     if area in (0x91FD, 0x91FF):
         return DataBlockKind.UDT
+    if area == 0x0204:  # technology objects, one PLC
+        return DataBlockKind.TECHNOLOGY_OBJECT
     return DataBlockKind.UNKNOWN
 
 

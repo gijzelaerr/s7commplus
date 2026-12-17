@@ -143,7 +143,7 @@ class ProgramObject(Mapping[str, Any]):
         class_id: ClassId of the object, e.g. `Ids.DB_CLASS_RID` or `Ids.FB_CLASS_RID`.
         name: ObjectVariableTypeName, or ``""`` when the object carries none.
         language: Block language name, or None when the reply carries no ``Block.BlockLanguage``.
-        knowhow_protected: Whether the reply carries the ``Block.KnowhowProtected`` attribute.
+        knowhow_protected: Whether ``Block.KnowhowProtected`` marks the block protected (a non-zero WORD, or the struct form).
         unlinked: Value of ``Block.Unlinked``; False when the reply does not carry it.
         block_number: ``Block.BlockNumber`` as the PLC sent it; None for objects that are not blocks.
             It repeats the low 16 bits of a block's RelationId, so equality ignores it.
@@ -185,8 +185,9 @@ class ProgramObject(Mapping[str, Any]):
 
     @property
     def is_datablock(self) -> bool:
-        """Whether this is a DataBlock: ClassId `Ids.DB_CLASS_RID` and a RelationId in the DB area (``0x8A0E....``)."""
-        return self.class_id == Ids.DB_CLASS_RID and (self.rid >> 16) == 0x8A0E
+        """Whether this is a data block: ClassId `Ids.DB_CLASS_RID`, or `Ids.TECHNOLOGY_OBJECT_CLASS_RID` for a
+        technology object's DB, and a RelationId in the DB area (``0x8A0E....``)."""
+        return self.class_id in (Ids.DB_CLASS_RID, Ids.TECHNOLOGY_OBJECT_CLASS_RID) and (self.rid >> 16) == 0x8A0E
 
     def __getitem__(self, key: str) -> Any:
         """Dict-style access, for code written against the dicts `list_datablocks` used to return.
@@ -2128,13 +2129,11 @@ class S7CommPlusClient(_ClientMethods):
             The list ends at the first attribute value the codec cannot decode.
 
         Note:
-            ``knowhow_protected`` reports the presence of the
-            ``Block.KnowhowProtected`` attribute. The assumption — not
-            verified against a PLC — is that PLCs send the attribute only for
-            protected blocks; if a firmware sends it for every block, this
-            reads as ``True`` for all of them. The struct's ``Mode`` element
-            would be the exact signal, but no capture showing the attribute
-            for an unprotected block is available to pin its encoding.
+            ``knowhow_protected`` is read from the ``Block.KnowhowProtected``
+            attribute. S7-1200 and S7-1500 CPUs send it for every block as a
+            WORD that is 0 when the block is not protected; a non-zero WORD,
+            or the struct form, reads as ``True``. No know-how protected block
+            has been seen on a PLC yet.
         """
         connection = self._require_connected()
 
@@ -3452,9 +3451,21 @@ def _parse_program_objects(response: bytes) -> list[ProgramObject]:
                         pass
 
             elif attr_id == Ids.BLOCK_KNOWHOW_PROTECTED and stack:
-                # A present KnowhowProtected attribute means the block is protected;
-                # its value is struct 0xD77, whose presence alone is the signal.
-                stack[-1][4] = True
+                # A full EXPLORE sends KnowhowProtected for every block as a WORD, 0 when
+                # the block is not protected (CPUs 1211C V4.7, 1512SP F-1 V1.8.4/V4.1.6,
+                # 1511-1 V2.9.9; lab, 2026-12-17). Struct 0xD77 (Mode, Password) is taken
+                # as protected: it has only been built, not seen on a PLC.
+                if not attribute_flags & 0x10 and attribute_datatype in (
+                    DataType.USINT,
+                    DataType.UINT,
+                    DataType.UDINT,
+                    DataType.BYTE,
+                    DataType.WORD,
+                    DataType.DWORD,
+                ):
+                    stack[-1][4] = any(value)
+                else:
+                    stack[-1][4] = True
 
             elif attr_id == Ids.BLOCK_UNLINKED and stack:
                 if value:
