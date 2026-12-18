@@ -1189,6 +1189,20 @@ class TestExploreDatablocks:
         assert dbs[0].number == 42
         assert dbs[0].rid == Ids.DB_ACCESS_AREA_BASE | 42
 
+    @pytest.mark.parametrize(
+        "name, expected",
+        [
+            # UTF-8, as an S7-1214C sends a TIA block name with an "ß" (issue #325)
+            ("Mischer Fußbodenheizung1_DB".encode(), "Mischer Fußbodenheizung1_DB"),
+            (b"DataBlock_1", "DataBlock_1"),  # ASCII, one byte per character, as an S7-1500 sends it
+            ("Fußboden".encode("utf-16-be"), "Fußboden"),  # UTF-16-BE, as the emulator sends program objects
+            (b"Fu\xdfboden", "Fußboden"),  # not valid UTF-8: Latin-1, as before
+        ],
+    )
+    def test_parse_explore_datablocks_decodes_the_block_name(self, name: bytes, expected: str) -> None:
+        dbs = _parse_explore_datablocks(encode_uint64_vlq(0) + self._db_object(7, name=name))
+        assert [db.name for db in dbs] == [expected]
+
     def test_program_objects_take_their_number_from_block_number(self) -> None:
         # Block.BlockNumber as a lab S7-1500 sends it: flags 0, UINT, two bytes big-endian
         fb = (

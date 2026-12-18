@@ -281,6 +281,25 @@ def decode_wstring(data: bytes, offset: int, length: int) -> tuple[str, int]:
     return data[offset : offset + length].decode("utf-8"), length
 
 
+def decode_object_name(value: bytes) -> str:
+    """Decode an object name (ObjectVariableTypeName WString), such as a block name.
+
+    A null byte means UTF-16-BE (the emulator; ASCII characters carry a 0x00 high byte). Otherwise the PLC
+    sent UTF-8: an S7-1200 sends ``Fußboden`` as ``46 75 C3 9F 62 ...`` (issue #325), and the ASCII range of
+    UTF-8 is one byte per character, as an S7-1500 sends it. Bytes that are not valid UTF-8 fall back to
+    Latin-1, as before. PLC symbol names never contain an embedded null, so the null-byte test is unambiguous.
+    Trailing nulls are removed.
+    """
+    if b"\x00" in value:
+        name = value.decode("utf-16-be", errors="replace")
+    else:
+        try:
+            name = value.decode("utf-8")
+        except UnicodeDecodeError:
+            name = value.decode("latin-1")
+    return name.rstrip("\x00")
+
+
 # -- Typed value encoding --
 
 

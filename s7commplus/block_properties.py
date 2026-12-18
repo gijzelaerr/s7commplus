@@ -77,7 +77,7 @@ from enum import Enum
 from typing import Optional
 
 from .blob_decompressor import iter_preset_streams
-from .codec import decode_pvalue_sparse_array, decode_pvalue_to_bytes
+from .codec import decode_object_name, decode_pvalue_sparse_array, decode_pvalue_to_bytes
 from .protocol import ArrayKind, DataType, ElementID, Ids, block_language_name
 from .typeinfo import parse_object
 from .vlq import decode_uint32_vlq, decode_uint64_vlq
@@ -497,8 +497,8 @@ def _name(response: bytes, found: Optional[tuple[int, int, int]]) -> Optional[st
     value = _value(response, found, (DataType.WSTRING,))
     if value is None:
         return None
-    # as client._parse_program_objects reads it: a null byte means UTF-16, else one byte per character
-    return value.decode("utf-16-be" if b"\x00" in value else "utf-8", errors="replace").rstrip("\x00")
+    # as client._parse_program_objects reads it
+    return decode_object_name(value)
 
 
 def _texts(response: bytes, found: Optional[tuple[int, int, int]]) -> dict[str, str]:
