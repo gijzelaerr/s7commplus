@@ -29,6 +29,7 @@ from typing import ClassVar
 
 from .blob_decompressor import PresetStream, iter_preset_streams
 from .block_interface import BlockInterface, BlockInterfaceError, Member, _IdIndex, _resolve_id_path
+from .codec import decode_object_name
 from .protocol import Ids
 from .typeinfo import PROCESS_AREAS, START_OF_OBJECT, parse_object_list
 from .vlq import decode_uint64_vlq
@@ -294,8 +295,8 @@ class CommentCollector:
             pending.extend(obj.objects)
             rid = obj.relation_id
             raw_name = obj.attributes.get(Ids.OBJECT_VARIABLE_TYPE_NAME, b"")
-            # as client._parse_program_objects decodes it: an S7-1500 sends the ASCII range one byte per character
-            name = raw_name.decode("utf-16-be" if b"\x00" in raw_name else "latin-1", errors="replace").rstrip("\x00")
+            # as client._parse_program_objects decodes it
+            name = decode_object_name(raw_name)
             if rid not in _AREAS and not (name and obj.class_id in _BLOCK_CLASS_IDS):
                 continue
             # a data block, as ProgramObject.is_datablock tells it

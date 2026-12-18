@@ -67,6 +67,7 @@ from .block_properties import (
 )
 from .comments import CommentCollector, Comments, collect_comments
 from .codec import (
+    decode_object_name,
     decode_pvalue_to_bytes,
     encode_item_address,
     encode_object_qualifier,
@@ -3418,23 +3419,8 @@ def _parse_program_objects(response: bytes) -> list[ProgramObject]:
             attribute_datatype = response[value_start + 1] if value_start + 1 < len(response) else 0
             offset = value_start + consumed
             if attr_id == Ids.OBJECT_VARIABLE_TYPE_NAME and stack:
-                # Block names arrive as a WString. On the S7-1500 the ASCII range is
-                # transmitted one byte per character (no null high-bytes), so the
-                # presence of a null byte distinguishes the two encodings:
-                #   * null present  -> genuine UTF-16-BE (ASCII chars carry a 0x00 high byte)
-                #   * no null       -> packed one-byte-per-char ASCII (decode as latin-1)
-                # Note we can't simply "try UTF-16 first on even length": an even-length
-                # one-byte-per-char ASCII name would then be mis-paired into wrong glyphs.
-                # PLC symbol names are identifiers and never contain an embedded null, so
-                # the null-byte test is unambiguous in practice.
-                try:
-                    if b"\x00" in value:
-                        name = value.decode("utf-16-be", errors="replace")
-                    else:
-                        name = value.decode("latin-1", errors="replace")
-                    stack[-1][2] = name.rstrip("\x00")
-                except Exception:
-                    pass
+                # Block names arrive as a WString: UTF-16-BE when it holds a null byte, else UTF-8 (issue #325)
+                stack[-1][2] = decode_object_name(value)
 
             elif attr_id == Ids.BLOCK_BLOCK_LANGUAGE and stack:
                 # Language is a fixed-width USINT (one byte) or UINT (two,
