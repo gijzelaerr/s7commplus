@@ -46,14 +46,15 @@ _SINUMERIK_MODEL_NUMBER = re.compile(r"6FC5\s*(?:5\d{2}|317)", re.IGNORECASE)
 # reference reads no device string with one. TIA Portal V21.1's catalog lists S7-1200,
 # S7-1200 G2, S7-1500 and ET 200SP CPUs with one (tests/fixtures/tia_catalog/). No
 # device has been seen sending it.
-_SIPLUS_RAIL_MODEL_NUMBER = re.compile(r"\s*6AG2\s*([25])\d{2}", re.IGNORECASE)
+_SIPLUS_RAIL_MODEL_NUMBER = re.compile(r"\s*6[Aa][Gg]2\s*([25])\d{2}")
 # An S7-1200 G2 order number. The G2 CPUs are the S7-1200 numbers (21x) whose
 # second group has a 5 in its fourth place: "6ES7 214-1AH50-0XB0", "6ES7 216-1AL51-0XB0",
 # "6AG1 214-1AF50-2XB0". In TIA Portal V21.1's catalog this tells every G2 CPU from
 # every other S7-1200 (30, 31 and 40 there), checked by tests/test_s7_v2.py. The
 # reference looks for "50-0XB0" instead, which misses the 1216C and 1217C G2
-# ("51-0XB0") and every SIPLUS G2 ("-2XB0", "-4XB0", "-7XB0").
-_S7_1200_G2_ORDER_NUMBER = re.compile(r"\s*6(?:ES7|AG\d)\s*21\d-\d[A-Z]{2}5\d-", re.IGNORECASE)
+# ("51-0XB0") and every SIPLUS G2 ("-2XB0", "-4XB0", "-7XB0"). Letters are matched in
+# either case without re.IGNORECASE, which would also let [A-Z] match "ſ" and the Kelvin sign.
+_S7_1200_G2_ORDER_NUMBER = re.compile(r"\s*6(?:[Ee][Ss]7|[Aa][Gg]\d)\s*21\d-\d[A-Za-z]{2}5\d-")
 # The minor version is bounded so that int() never sees an arbitrarily long digit
 # string from the PLC (Python refuses more than 4300 digits with a ValueError).
 _FIRMWARE = re.compile(r"[VS](\d{1,2})\.(\d{1,4})", re.IGNORECASE)
