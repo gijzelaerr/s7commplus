@@ -2,9 +2,60 @@
 
 from __future__ import annotations
 
+import csv
+from pathlib import Path
+
 import pytest
 
 from s7commplus.devices import DEVICE_NAMES, device_family, device_name
+from s7commplus.legitimation import decide_legitimation_mode
+from s7commplus.protocol import LegitimationType
+
+# TIA Portal V21.1's CPU catalog: order number;name;firmware versions;family.
+# See tests/fixtures/tia_catalog/README.md for where it comes from.
+_CATALOG = Path(__file__).parent / "fixtures" / "tia_catalog" / "TIA_V21.1_CPU_Catalog.csv"
+
+
+def _catalog_rows() -> list[list[str]]:
+    with _CATALOG.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.reader(handle, delimiter=";"))
+    assert rows[0] == ["Bestellnummer", "SPS-Bezeichnung", "Firmware", "CPU-Familie"]
+    return rows[1:]
+
+
+class TestTiaCatalog:
+    def test_every_catalog_cpu_is_in_the_table(self) -> None:
+        rows = _catalog_rows()
+        assert len(rows) == 343
+        for order_number, name, _firmware, _family in rows:
+            assert DEVICE_NAMES.get(order_number) == name, order_number
+
+    def test_every_catalog_cpu_classifies(self) -> None:
+        expected = {
+            "SIMATIC S7-1200": {"s7-1200"},
+            "SIMATIC S7-1200 G2": {"s7-1200"},
+            "SIMATIC S7-1500": {"s7-1500"},
+            "SIMATIC ET200pro CPU": {"s7-1500"},
+            "SIMATIC Drive Controller": {"s7-1500"},
+            "SIMATIC ET200SP CPU": {"s7-1500-sp"},
+            "SIMATIC S7-1500 Software Controller": {"s7-1500-sp"},
+        }
+        for order_number, _name, _firmware, family in _catalog_rows():
+            assert device_family(order_number) in expected[family], order_number
+
+    def test_g2_cpus_take_the_new_legitimation_at_every_firmware(self) -> None:
+        # Only the G2 CPUs, and every one of them, take the new exchange at every
+        # firmware the catalog lists for them (V1.0, V4.0 to V4.2).
+        for order_number, _name, firmware, family in _catalog_rows():
+            if not family.startswith("SIMATIC S7-1200"):
+                continue
+            for version in firmware.split("|"):
+                mode = decide_legitimation_mode(f"1;{order_number};{version}")
+                if family == "SIMATIC S7-1200 G2":
+                    assert mode is LegitimationType.NEW, (order_number, version)
+                else:
+                    major, minor = (int(part) for part in version[1:].split("."))
+                    assert (mode is LegitimationType.NEW) == ((major, minor) >= (4, 7)), (order_number, version)
 
 
 class TestDeviceName:
@@ -34,7 +85,7 @@ class TestDeviceName:
         assert len(DEVICE_NAMES) >= 100
         # Order numbers follow the 6ES7/6AG1 MLFB shape; every entry maps to a name.
         for order_number, name in DEVICE_NAMES.items():
-            assert order_number.startswith(("6ES7", "6AG1")), order_number
+            assert order_number.startswith(("6ES7", "6AG1", "6AG2")), order_number
             assert " " not in name or "CPU" in name or "SIPLUS" in name, name
 
 
