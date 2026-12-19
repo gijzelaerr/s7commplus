@@ -506,6 +506,18 @@ class TestDecideLegitimationMode:
             ("1;6ES7 211-1AE40-0XB0 ;V4.6", LegitimationType.LEGACY),
             ("1;6ES7 211-1AE40-0XB0 ;V4.7", LegitimationType.NEW),
             ("1;6ES7 214-1AF50-0XB0;V1.1", LegitimationType.NEW),  # S7-1200 G2 ("50-0XB0")
+            # S7-1200 G2 numbers the reference's "50-0XB0" misses (TIA Portal V21.1 catalog).
+            ("1;6ES7 216-1AL51-0XB0;V4.2", LegitimationType.NEW),  # CPU 1216C G2
+            ("1;6ES7 217-1AM51-0XB0 ;V4.2", LegitimationType.NEW),  # CPU 1217C G2
+            ("1;6AG1 214-1AH50-7XB0;V4.2", LegitimationType.NEW),  # SIPLUS G2
+            ("1;6AG1 214-1AF50-2XB0;V4.2", LegitimationType.NEW),  # SIPLUS G2
+            ("1;6AG2 214-1HH50-4XB0;V4.1", LegitimationType.NEW),  # SIPLUS RAIL G2
+            # SIPLUS RAIL (6AG2) follows its series like the 6ES7 numbers.
+            ("1;6AG2 212-1AE40-1XB0;V4.2", None),
+            ("1;6AG2 214-1AG40-1XB0;V4.7", LegitimationType.NEW),
+            ("1;6AG2 516-3FP03-4AB0;V3.0", LegitimationType.LEGACY),
+            ("1;6AG2 516-3FP03-4AB0;V4.2", LegitimationType.NEW),
+            ("1;6AG1 214-1AG40-2XB0;V4.2", None),  # SIPLUS, not G2
             # S7-1507S software controller: none below V21.9, then legacy.
             ("1;6ES7 672-5DC01-0YA0;V21.8", None),
             ("1;6ES7 672-5DC01-0YA0;V21.9", LegitimationType.LEGACY),

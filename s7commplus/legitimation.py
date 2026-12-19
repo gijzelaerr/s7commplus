@@ -41,6 +41,20 @@ _MODEL_NUMBER = re.compile(r"(?=[17]\s*(\d{3}))")
 # Other 6FC5 numbers are not read: the 840D sl NCUs ("6FC5 371-...") have an
 # S7-300 PLC and do not speak S7CommPlus.
 _SINUMERIK_MODEL_NUMBER = re.compile(r"6FC5\s*(?:5\d{2}|317)", re.IGNORECASE)
+# A SIPLUS RAIL order number ("6AG2 214-1AH50-4XB0"). Its model number follows
+# "6AG2", so _MODEL_NUMBER, which needs a 1 or 7 in front, does not find it; the
+# reference reads no device string with one. TIA Portal V21.1's catalog lists S7-1200,
+# S7-1200 G2, S7-1500 and ET 200SP CPUs with one (tests/fixtures/tia_catalog/). No
+# device has been seen sending it.
+_SIPLUS_RAIL_MODEL_NUMBER = re.compile(r"\s*6[Aa][Gg]2\s*([25])\d{2}")
+# An S7-1200 G2 order number. The G2 CPUs are the S7-1200 numbers (21x) whose
+# second group has a 5 in its fourth place: "6ES7 214-1AH50-0XB0", "6ES7 216-1AL51-0XB0",
+# "6AG1 214-1AF50-2XB0". In TIA Portal V21.1's catalog this tells every G2 CPU from
+# every other S7-1200 (30, 31 and 40 there), checked by tests/test_s7_v2.py. The
+# reference looks for "50-0XB0" instead, which misses the 1216C and 1217C G2
+# ("51-0XB0") and every SIPLUS G2 ("-2XB0", "-4XB0", "-7XB0"). Letters are matched in
+# either case without re.IGNORECASE, which would also let [A-Z] match "ſ" and the Kelvin sign.
+_S7_1200_G2_ORDER_NUMBER = re.compile(r"\s*6(?:[Ee][Ss]7|[Aa][Gg]\d)\s*21\d-\d[A-Za-z]{2}5\d-")
 # The minor version is bounded so that int() never sees an arbitrarily long digit
 # string from the PLC (Python refuses more than 4300 digits with a ValueError).
 _FIRMWARE = re.compile(r"[VS](\d{1,2})\.(\d{1,4})", re.IGNORECASE)
@@ -70,7 +84,8 @@ def _parse_paom_string(version_string: str) -> Optional[tuple[str, int]]:
     through elsewhere).
 
     A SINUMERIK ONE order number, which the reference does not read, counts as an
-    S7-1500. The device string above is the one reported in #266; which exchange that
+    S7-1500, and a SIPLUS RAIL one ("6AG2 214-...", also unread there) as the series
+    after "6AG2". The device string above is the one reported in #266; which exchange that
     NCU accepts has not been confirmed on a device.
 
     :param version_string: PAOM string from `extract_session_version_string`.
@@ -86,8 +101,11 @@ def _parse_paom_string(version_string: str) -> Optional[tuple[str, int]]:
     firmware = _FIRMWARE.fullmatch(fields[-1])
     if firmware is None:
         return None
+    siplus_rail = _SIPLUS_RAIL_MODEL_NUMBER.match(fields[1])
     if _SINUMERIK_MODEL_NUMBER.match(fields[1]):
         series = "5"
+    elif siplus_rail:
+        series = siplus_rail.group(1)
     else:
         models = _MODEL_NUMBER.findall(fields[1])
         if not models:
@@ -300,7 +318,7 @@ def decide_legitimation_mode(version_string: str) -> Optional[LegitimationType]:
         if firmware < 209:
             return None
         return LegitimationType.LEGACY if firmware < 301 else LegitimationType.NEW
-    if "50-0XB0" in version_string.upper() and series == "2":  # S7-1200 G2
+    if series == "2" and _S7_1200_G2_ORDER_NUMBER.match(version_string.split(";")[1]):  # S7-1200 G2
         return LegitimationType.NEW
     if series == "2":  # S7-1200
         if firmware < 403:
