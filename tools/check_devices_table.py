@@ -1,8 +1,8 @@
 """Validate the shape of the order-number -> device-name table.
 
-The table in ``s7commplus/devices.py`` is hand-copied, so this script checks
-what can be checked without an external source: every key is a plausible
-SIMATIC order number (6ES7/6AG1 MLFB form), every value is non-empty, every
+``tests/test_s7_devices.py`` checks the table in ``s7commplus/devices.py``
+against a TIA Portal catalog export; this script checks its shape: every key is a plausible
+SIMATIC order number (6ES7/6AG1/6AG2 MLFB form), every value is non-empty, every
 entry classifies into one of the supported families, and the table stays
 within the S7-1200/1500 class (no classic S7-300/400 modules, which speak
 classic S7, not S7CommPlus).
@@ -22,12 +22,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from s7commplus.devices import DEVICE_NAMES, device_family  # noqa: E402
 
-_MLFB_SHAPE = re.compile(r"^6(?:ES7|AG1) [0-9]{3}-[0-9A-Z]{4,6}-[0-9A-Z]{4,5}$")
+_MLFB_SHAPE = re.compile(r"^6(?:ES7|AG1|AG2) [0-9]{3}-[0-9A-Z]{4,6}-[0-9A-Z]{4,5}$")
 
 problems: list[str] = []
 for order_number, name in sorted(DEVICE_NAMES.items()):
     if not _MLFB_SHAPE.match(order_number) and "SIM" not in order_number and "841" not in order_number:
-        problems.append(f"key {order_number!r} is not a 6ES7/6AG1 MLFB")
+        problems.append(f"key {order_number!r} is not a 6ES7/6AG1/6AG2 MLFB")
     if not name or not name.strip():
         problems.append(f"{order_number!r} has an empty name")
     if name != name.strip():
